@@ -173,7 +173,7 @@ function render() {
     parts.push(card);
   } else if (state.phase === 'board') {
     stage.clear();
-    parts.push(h('div', { class: 'waiting' }, `${state.roundName} — waiting for the next clue…`));
+    parts.push(renderBoard());
   }
   if (state.phase !== 'clue') stage.clear();
 
@@ -185,6 +185,19 @@ function render() {
   }
   main.replaceChildren(...parts);
   renderBuzzer();
+}
+
+function renderBoard() {
+  const cats = state.categories || [];
+  const rows = Math.max(0, ...cats.map((c) => c.clues.length));
+  return h('div', { class: 'pboard' },
+    h('div', { class: 'pround' }, state.roundName),
+    h('div', { class: 'board', style: { '--cols': cats.length } },
+      cats.map((c) => h('div', { class: 'cat' }, c.name)),
+      Array.from({ length: rows }, (_, ri) => cats.map((cat) => {
+        const q = cat.clues[ri];
+        return h('div', { class: 'cell' + (!q || q.used ? ' used' : '') }, q ? '$' + q.value : '');
+      }))));
 }
 
 function buzzerState() {

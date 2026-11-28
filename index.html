@@ -24,6 +24,10 @@
   .pclue { background: var(--cell); border-radius: var(--radius); padding: 1rem; text-align: center; display: flex; flex-direction: column; gap: .6rem; align-items: center; }
   .pclue .clue-text { font-size: clamp(1.05rem, 5vw, 1.8rem); }
   .pclue .media img, .pclue .media video { max-height: 32vh; }
+  .pboard { display: flex; flex-direction: column; gap: 6px; }
+  .pround { font-family: var(--board-font); color: var(--muted); text-align: center; }
+  .pboard .board { border-radius: var(--radius); }
+  .pboard .board .cell { font-size: clamp(.9rem, 4.5vw, 1.8rem); }
   .waiting { text-align: center; color: var(--muted); padding: 2rem 0; font-size: 1.1rem; }
   .team-pick { display: grid; gap: 8px; }
   .team-pick button { justify-content: space-between; border-left: 8px solid var(--team); font-size: 1.1rem; padding: .8em 1em; }
