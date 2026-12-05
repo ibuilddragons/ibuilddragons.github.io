@@ -1,4 +1,4 @@
-import { $, h, uid, normCode, formatScore, sfx, MediaStage, MediaCache, toast } from './common.js';
+import { $, h, uid, normCode, formatScore, sfx, MediaStage, MediaCache, toast, timerBar, updateTimerBars, clueHeading, cellText } from './common.js';
 import { GameClient } from './client.js';
 
 const params = new URLSearchParams(location.search);
@@ -14,7 +14,9 @@ let myId = null;
 let myName = '';
 let penaltyUntil = 0;
 let pendingBuzz = null;     // clue key + open timestamp we buzzed on
-let deadlineAt = null;
+let penaltyHold = null;     // clue key: buzzed early, locked until the buzzers open (+ penaltyHoldMs)
+let penaltyHoldMs = 0;
+let timer = null;           // { kind, endsAt, totalMs } for the timer bar
 let muted = store.get(localStorage, 'bb-muted') === '1';
 const cache = new MediaCache();
 const stage = new MediaStage(h('div', { class: 'media' }));
@@ -90,8 +92,10 @@ function onMessage(msg) {
     case 'state': {
       const prevKey = state?.clue?.key;
       state = msg.s;
-      if (state.clue?.remainingMs != null) deadlineAt = Date.now() + state.clue.remainingMs; else deadlineAt = null;
-      if (state.clue?.key !== prevKey) pendingBuzz = null;
+      const tm = state.clue?.timer;
+      timer = tm ? { kind: tm.kind, endsAt: Date.now() + tm.remainingMs, totalMs: tm.totalMs } : null;
+      if (state.clue?.key !== prevKey) { pendingBuzz = null; penaltyHold = null; }
+      if (!['reading', 'open'].includes(state.clue?.stage)) penaltyHold = null;
       if (state.clue?.stage !== 'open') pendingBuzz = null;
       if (state.clue?.winner?.clientId === myId && prevWinner !== myId && !muted) { sfx('buzz'); navigator.vibrate?.([60, 40, 60]); }
       prevWinner = state.clue?.winner?.clientId || null;
@@ -106,7 +110,8 @@ function onMessage(msg) {
       if (msg.cmd === 'play') stage.play(); else stage.stop();
       break;
     case 'penalty':
-      penaltyUntil = Date.now() + msg.ms;
+      if (msg.untilOpen) { penaltyHold = state?.clue?.key || null; penaltyHoldMs = msg.ms; }
+      else { penaltyHold = null; penaltyUntil = Date.now() + msg.ms; }
       pendingBuzz = null;
       if (!muted) sfx('early');
       navigator.vibrate?.(150);
@@ -155,7 +160,7 @@ function render() {
   } else if (state.phase === 'clue' && state.clue) {
     const c = state.clue;
     const card = h('div', { class: 'pclue' },
-      h('div', { class: 'clue-meta' }, `${c.category} · ${formatScore(c.dd && c.wager != null ? c.wager : c.value)}`));
+      h('div', { class: 'clue-meta' }, clueHeading(c)));
     if (c.stage === 'wager') {
       stage.clear();
       card.append(h('div', { class: 'dd-banner' }, 'DAILY DOUBLE'), h('div', {}, `${teamById(c.ddTeam)?.name || 'A team'} is making a wager…`));
@@ -163,7 +168,7 @@ function render() {
       card.append(h('div', { class: 'clue-text' }, c.text || ''));
       card.append(stage.el);
       stage.show(c.key, cache.resolve(c.media), { allowSound: state.settings.playerAudio });
-      if (c.stage === 'open' && deadlineAt) card.append(h('div', { class: 'countdown', id: 'pCountdown' }));
+      if (timer) card.append(timerBar(timer.kind));
       if (c.stage === 'answer') card.append(h('div', { class: 'answer-text' }, c.answer || ''));
       if (c.result && c.stage === 'answer') {
         const rt = teamById(c.result.teamId);
@@ -184,6 +189,7 @@ function render() {
     }, h('div', { class: 'name' }, tm.name), h('div', { class: 'pts' + (tm.score < 0 ? ' neg' : '') }, formatScore(tm.score))))));
   }
   main.replaceChildren(...parts);
+  updateTimerBars(timer);
   renderBuzzer();
 }
 
@@ -196,7 +202,7 @@ function renderBoard() {
       cats.map((c) => h('div', { class: 'cat' }, c.name)),
       Array.from({ length: rows }, (_, ri) => cats.map((cat) => {
         const q = cat.clues[ri];
-        return h('div', { class: 'cell' + (!q || q.used ? ' used' : '') }, q ? '$' + q.value : '');
+        return h('div', { class: 'cell' + (!q || q.used ? ' used' : '') }, cellText(q));
       }))));
 }
 
@@ -206,7 +212,8 @@ function buzzerState() {
   const c = state?.clue;
   if (!state) return ['armed', 'WAIT', 'Connecting…', true];
   if (!t) return ['armed', 'NO TEAM', state.settings.assignMode === 'choose' ? 'Pick a team above' : 'Waiting for the host to assign you', true];
-  if (now < penaltyUntil) return ['penalty', 'TOO EARLY', 'Wait for the buzzers to open', true];
+  if (c && penaltyHold === c.key) return ['penalty', 'TOO EARLY', `Locked until ${(penaltyHoldMs / 1000).toFixed(1)}s after the buzzers open`, true];
+  if (now < penaltyUntil) return ['penalty', 'TOO EARLY', 'Locked out for a moment', true];
   if (state.phase !== 'clue' || !c) return ['armed', 'WAIT', state.phase === 'lobby' ? 'The game will start soon' : 'Waiting for a clue', true];
   if (c.dd) return ['other', 'DAILY DOUBLE', `${teamById(c.ddTeam)?.name || 'One team'} plays this clue`, true];
   if (c.stage === 'answer') return ['armed', '—', '', true];
@@ -255,8 +262,7 @@ $('#muteBtn').onclick = () => {
 };
 
 setInterval(() => {
-  const el = $('#pCountdown');
-  if (el && deadlineAt) el.textContent = Math.max(0, (deadlineAt - Date.now()) / 1000).toFixed(1) + 's';
+  updateTimerBars(timer);
   if (penaltyUntil && Date.now() > penaltyUntil) { penaltyUntil = 0; renderBuzzer(); }
 }, 100);
 

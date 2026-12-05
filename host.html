@@ -86,13 +86,20 @@
             <option value="host">Host assigns players</option>
           </select>
         </label>
-        <label>Early-buzz lockout (ms) — buzzing before buzzers open locks that player out briefly
-          <input type="number" id="penaltyMs" min="0" step="50" value="250">
+        <label>Early-buzz lockout (ms) — buzzing before the buzzers open locks that player out for this long after they open
+          <input type="number" id="penaltyMs" min="0" step="50" value="500">
         </label>
         <label>Seconds to buzz in once buzzers open (0 = no limit)
           <input type="number" id="buzzSeconds" min="0" step="1" value="8">
         </label>
+        <label>Seconds to answer after buzzing in (0 = no timer) — a visible timer only; you still judge
+          <input type="number" id="answerSeconds" min="0" step="1" value="10">
+        </label>
         <label class="check"><input type="checkbox" id="autoOpen"> Open buzzers automatically when a clue appears</label>
+        <label>…after this many seconds (time to read the clue; 0 = instantly, which makes early buzzing impossible to catch)
+          <input type="number" id="autoOpenDelay" min="0" step="0.5" value="3">
+        </label>
+        <label class="check"><input type="checkbox" id="hideValues"> Hide clue values from players (each column is shuffled and labelled A, B, C… instead of $)</label>
         <label class="check"><input type="checkbox" id="playerAudio" checked> Play clue audio/video sound on players' devices</label>
         <button class="primary" id="createBtn" style="font-size:1.15rem">Create room</button>
         <p class="muted small" id="setupStatus"></p>

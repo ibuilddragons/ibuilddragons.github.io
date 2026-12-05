@@ -172,3 +172,17 @@ dialog::backdrop { background: #000a; }
   .board .cell { min-height: 2.4em; }
   .board { gap: 3px; padding: 3px; }
 }
+
+/* ---------- Timer bar ---------- */
+.timer-bar {
+  position: relative; width: min(100%, 36rem); height: 1.9rem; border-radius: 999px;
+  background: #0009; border: 1px solid var(--line); overflow: hidden;
+}
+.timer-bar .fill { position: absolute; inset: 0 auto 0 0; width: 100%; background: hsl(120 75% 45%); transition: width .1s linear; }
+.timer-bar .lbl {
+  position: relative; display: block; text-align: center; line-height: 1.9rem;
+  font-family: var(--board-font); color: #fff; text-shadow: 1px 1px 0 #000; letter-spacing: .03em;
+}
+.timer-bar.done { border-color: var(--bad); }
+.timer-bar.done .lbl { color: #ffd6d6; }
+.board .cell .host-val { font-size: .38em; display: block; color: var(--muted); text-shadow: none; }

@@ -1,10 +1,10 @@
-import { $, h, normCode, formatScore, sfx, MediaStage, MediaCache, joinUrl, renderQR, unlockAudio } from './common.js';
+import { $, h, normCode, formatScore, sfx, MediaStage, MediaCache, joinUrl, renderQR, unlockAudio, timerBar, updateTimerBars, clueHeading, cellText } from './common.js';
 import { GameClient } from './client.js';
 
 const params = new URLSearchParams(location.search);
 let client = null;
 let state = null;
-let deadlineAt = null;
+let timer = null;
 const cache = new MediaCache();
 const stage = new MediaStage(h('div', { class: 'media' }));
 
@@ -35,7 +35,8 @@ function onStatus(st, detail) {
 function onMessage(msg) {
   if (msg.t === 'state') {
     state = msg.s;
-    deadlineAt = state.clue?.remainingMs != null ? Date.now() + state.clue.remainingMs : null;
+    const tm = state.clue?.timer;
+    timer = tm ? { kind: tm.kind, endsAt: Date.now() + tm.remainingMs, totalMs: tm.totalMs } : null;
     render();
   } else if (msg.t === 'media') { cache.put(msg.ref, msg.data); render(); }
   else if (msg.t === 'mediaCmd') { if (msg.cmd === 'play') stage.play(); else stage.stop(); }
@@ -84,17 +85,18 @@ function render() {
   } else if (s.phase === 'clue' && s.clue) {
     const c = s.clue;
     const view = h('div', { class: 'clue-view' },
-      h('div', { class: 'clue-meta', style: { fontSize: 'clamp(1rem,2vw,1.6rem)' } }, `${c.category} · ${formatScore(c.dd && c.wager != null ? c.wager : c.value)}`));
+      h('div', { class: 'clue-meta', style: { fontSize: 'clamp(1rem,2vw,1.6rem)' } }, clueHeading(c)));
     if (c.stage === 'wager') {
       stage.clear();
       view.append(h('div', { class: 'dd-banner' }, 'DAILY DOUBLE'), h('div', { style: { fontSize: '1.5rem' } }, `${teamById(c.ddTeam)?.name || ''} is making a wager`));
     } else {
       view.append(h('div', { class: 'clue-text' }, c.text || ''), stage.el);
       stage.show(c.key, cache.resolve(c.media));
-      if (c.stage === 'open') view.append(h('div', { class: 'countdown', id: 'dCountdown' }, 'Buzzers open'));
+      if (c.stage === 'open') view.append(timer ? timerBar(timer.kind) : h('div', { class: 'countdown' }, 'Buzzers open'));
       if (c.stage === 'buzzed' && c.winner) {
         const t = teamById(c.winner.teamId);
         view.append(h('div', { class: 'buzz-banner', style: { background: t?.color } }, `${c.winner.name} · ${t?.name}`));
+        if (timer) view.append(timerBar(timer.kind));
       }
       if (c.dd && c.stage === 'ddclue') view.append(h('div', { class: 'buzz-banner', style: { background: teamById(c.ddTeam)?.color } }, `${teamById(c.ddTeam)?.name} · wager ${formatScore(c.wager)}`));
       if (c.stage === 'timeout') view.append(h('div', { class: 'muted', style: { fontSize: '1.4rem' } }, "Time's up"));
@@ -108,7 +110,7 @@ function render() {
       s.categories.map((c) => h('div', { class: 'cat' }, c.name)),
       Array.from({ length: rows }, (_, ri) => s.categories.map((cat) => {
         const q = cat.clues[ri];
-        return h('div', { class: 'cell' + (!q || q.used ? ' used' : '') }, q ? '$' + q.value : '');
+        return h('div', { class: 'cell' + (!q || q.used ? ' used' : '') }, cellText(q));
       }))));
   }
 
@@ -120,8 +122,7 @@ function render() {
 }
 
 setInterval(() => {
-  const el = $('#dCountdown');
-  if (el && deadlineAt) el.textContent = `Buzzers open · ${Math.max(0, (deadlineAt - Date.now()) / 1000).toFixed(1)}s`;
+  updateTimerBars(timer);
 }, 100);
 
 if (codeIn.value) codeIn.focus();

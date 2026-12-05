@@ -1,6 +1,7 @@
 import {
   $, h, toast, copyText, uid, makeRoomCode, peerIdFor, joinUrl, siteBase, openPeer, keepPeerAlive,
   formatScore, sfx, MediaStage, isDataUrl, normalizeBoard, renderQR, TEAM_COLORS, MAX_TEAMS,
+  timerBar, updateTimerBars,
 } from './common.js';
 import { listBoards, getBoard, kvGet, kvSet, kvDel, listBundledBoards, fetchBundledBoard } from './store.js';
 
@@ -107,7 +108,10 @@ async function createRoom() {
         assignMode: $('#assignMode').value,
         penaltyMs: Math.max(0, Number($('#penaltyMs').value) || 0),
         buzzSeconds: Math.max(0, Number($('#buzzSeconds').value) || 0),
+        answerSeconds: Math.max(0, Number($('#answerSeconds').value) || 0),
         autoOpen: $('#autoOpen').checked,
+        autoOpenDelay: Math.max(0, Number($('#autoOpenDelay').value) || 0),
+        hideValues: $('#hideValues').checked,
         playerAudio: $('#playerAudio').checked,
       },
       teams: names.map((n, i) => ({ id: uid(), name: n || `Team ${i + 1}`, color: TEAM_COLORS[i], score: 0 })),
@@ -274,6 +278,30 @@ function sendClueMedia(conn) {
   });
 }
 
+// Hidden-values mode: each column is shown in a shuffled order, labelled A, B, C…
+const letter = (pos) => String.fromCharCode(65 + pos);
+/** colOrder(r, ci)[pos] = the original row index of the clue shown at that position. */
+function colOrder(r, ci) {
+  S.order = S.order || {};
+  const k = r + ':' + ci;
+  const n = S.board.rounds[r].categories[ci].clues.length;
+  if (!S.order[k] || S.order[k].length !== n) {
+    const a = [...Array(n).keys()];
+    for (let i = n - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    S.order[k] = a;
+  }
+  return S.order[k];
+}
+const clueLetter = (r, ci, ri) => letter(colOrder(r, ci).indexOf(ri));
+
+/** The running timer for the current clue, if any (sent as time remaining). */
+function clueTimer() {
+  const c = S.clue;
+  if (c?.stage === 'open' && c.deadline) return { kind: 'buzz', remainingMs: Math.max(0, c.deadline - Date.now()), totalMs: c.deadlineTotal };
+  if (c?.stage === 'buzzed' && c.answerDeadline) return { kind: 'answer', remainingMs: Math.max(0, c.answerDeadline - Date.now()), totalMs: c.answerTotal };
+  return null;
+}
+
 function publicState() {
   const rd = round();
   const c = S.clue;
@@ -288,7 +316,9 @@ function publicState() {
     roundName: rd.name,
     categories: rd.categories.map((cat, ci) => ({
       name: cat.name,
-      clues: cat.clues.map((cl, ri) => ({ value: cl.value, used: !!S.used[clueKey(S.roundIndex, ci, ri)] })),
+      clues: S.settings.hideValues
+        ? colOrder(S.roundIndex, ci).map((ri, pos) => ({ label: letter(pos), used: !!S.used[clueKey(S.roundIndex, ci, ri)] }))
+        : cat.clues.map((cl, ri) => ({ value: cl.value, used: !!S.used[clueKey(S.roundIndex, ci, ri)] })),
     })),
     teams: S.teams.map((t) => ({
       id: t.id, name: t.name, color: t.color, score: t.score,
@@ -296,11 +326,13 @@ function publicState() {
     })),
     unassigned: Object.values(S.players).filter((p) => !team(p.teamId)).map((p) => ({ clientId: p.clientId, name: p.name, online: online(p.clientId) })),
     control: S.control,
-    settings: { assignMode: S.settings.assignMode, playerAudio: S.settings.playerAudio },
+    settings: { assignMode: S.settings.assignMode, playerAudio: S.settings.playerAudio, hideValues: !!S.settings.hideValues },
     clue: c && {
       key: clueKey(c.r, c.c, c.row),
       category: S.board.rounds[c.r].categories[c.c].name,
-      value: q.value,
+      value: S.settings.hideValues && c.stage !== 'answer' ? null : q.value,
+      label: S.settings.hideValues ? clueLetter(c.r, c.c, c.row) : null,
+      timer: clueTimer(),
       dd: !!c.dd,
       ddTeam: c.ddTeam || null,
       wager: c.wager ?? null,
@@ -309,7 +341,6 @@ function publicState() {
       media: publicMedia(),
       winner: c.winner || null,
       lockedTeams: c.lockedTeams,
-      remainingMs: c.stage === 'open' && c.deadline ? Math.max(0, c.deadline - Date.now()) : null,
       answer: c.stage === 'answer' ? q.answer : null,
       result: c.result || null,
     },
@@ -360,8 +391,17 @@ function pickClue(ci, ri) {
     S.clue.wager = null;
   }
   addLog(`Opened ${round().categories[ci].name || 'clue'} for ${formatScore(q.value)}${q.dd ? ' (Daily Double)' : ''}`);
-  if (!q.dd && S.settings.autoOpen) openBuzzers(true);
+  if (!q.dd && S.settings.autoOpen) scheduleAutoOpen();
   changed();
+}
+
+let autoOpenTimer = null;
+function scheduleAutoOpen() {
+  clearTimeout(autoOpenTimer);
+  const c = S.clue;
+  const ms = Math.max(0, Number(S.settings.autoOpenDelay) || 0) * 1000;
+  if (!ms) { openBuzzers(true); return; }
+  autoOpenTimer = setTimeout(() => { if (S.clue === c && c.stage === 'reading') openBuzzers(true); }, ms);
 }
 
 function setWager(teamId, wager) {
@@ -377,11 +417,22 @@ function openBuzzers(silent) {
   const c = S.clue;
   if (!c || !['reading', 'timeout'].includes(c.stage) || c.dd) return;
   if (S.teams.every((t) => c.lockedTeams.includes(t.id))) { toast('Every team is locked out'); return; }
+  clearTimeout(autoOpenTimer);
   c.stage = 'open';
   c.winner = null;
+  c.answerDeadline = null;
   c.openedAt = Date.now();
   c.deadline = S.settings.buzzSeconds ? c.openedAt + S.settings.buzzSeconds * 1000 : null;
+  c.deadlineTotal = S.settings.buzzSeconds * 1000;
   c.token = uid();
+  if (S.settings.penaltyMs > 0) {
+    for (const id of c.early || []) {
+      penalties.set(id, c.openedAt + S.settings.penaltyMs);
+      const pc = conns.get(id);
+      if (pc) send(pc, { t: 'penalty', ms: S.settings.penaltyMs });
+    }
+  }
+  c.early = [];
   clearTimeout(buzzTimer);
   if (c.deadline) {
     const token = c.token;
@@ -413,11 +464,16 @@ function onBuzz(p, conn) {
   const now = Date.now();
   if (!c || c.dd || !team(p.teamId)) return;
   if (c.stage === 'reading') {
+    // An early buzz locks the player out until penaltyMs *after* the buzzers open,
+    // so mashing before they open can never win the race.
     if (S.settings.penaltyMs > 0) {
-      penalties.set(p.clientId, now + S.settings.penaltyMs);
-      send(conn, { t: 'penalty', ms: S.settings.penaltyMs });
-      addLog(`${p.name} buzzed early`);
-      changed();
+      c.early = c.early || [];
+      if (!c.early.includes(p.clientId)) {
+        c.early.push(p.clientId);
+        addLog(`${p.name} buzzed early`);
+        changed();
+      }
+      send(conn, { t: 'penalty', untilOpen: true, ms: S.settings.penaltyMs });
     }
     return;
   }
@@ -427,6 +483,10 @@ function onBuzz(p, conn) {
     clearTimeout(buzzTimer);
     c.stage = 'buzzed';
     c.winner = { clientId: p.clientId, name: p.name, teamId: p.teamId, ms: now - c.openedAt };
+    const answerSecs = S.settings.answerSeconds || 0;
+    c.answerDeadline = answerSecs ? now + answerSecs * 1000 : null;
+    c.answerTotal = answerSecs * 1000;
+    c.answerExpired = false;
     addLog(`🔔 ${p.name} (${team(p.teamId).name}) — ${now - c.openedAt} ms`);
     broadcast({ t: 'sfx', kind: 'buzz' });
     sfx('buzz');
@@ -578,7 +638,7 @@ function enterGame() {
   $('#addTeam').onclick = addTeam;
   renderLiveSettings();
   document.addEventListener('keydown', onKey);
-  setInterval(tickCountdown, 200);
+  setInterval(tickCountdown, 100);
   window.addEventListener('beforeunload', (e) => { if (S.phase !== 'over') { saveSession(); e.preventDefault(); } });
   changed();
 }
@@ -592,7 +652,7 @@ function renderGame() {
   renderTeams();
   renderLog();
   // Only rebuild the main area when it actually changes (keeps inputs/media stable).
-  const sig = JSON.stringify([S.phase, S.roundIndex, S.used, S.clue && { ...S.clue, buzzes: 0, token: 0 }, S.teams.map((t) => [t.id, t.name, t.score]), S.control,
+  const sig = JSON.stringify([S.phase, S.roundIndex, S.used, !!S.settings.hideValues, S.clue && { ...S.clue, buzzes: 0, token: 0 }, S.teams.map((t) => [t.id, t.name, t.score]), S.control,
     S.phase === 'lobby' ? Object.values(S.players).length + ':' + conns.size : 0]);
   if (sig !== mainSig) { mainSig = sig; renderMain(); }
 }
@@ -614,15 +674,21 @@ function renderMain() {
           : h('button', { class: 'primary', onclick: endGame }, 'Show final scores')) : null,
       h('div', { class: 'board', style: { '--cols': rd.categories.length } },
         rd.categories.map((c) => h('div', { class: 'cat' }, c.name)),
-        Array.from({ length: rows }, (_, ri) => rd.categories.map((cat, ci) => {
+        Array.from({ length: rows }, (_, pos) => rd.categories.map((cat, ci) => {
+          const hide = S.settings.hideValues;
+          const ri = hide ? colOrder(S.roundIndex, ci)[pos] : pos;
           const q = cat.clues[ri];
           if (!q) return h('div', { class: 'cell used' });
           const used = !!S.used[clueKey(S.roundIndex, ci, ri)];
           return h('button', { class: 'cell' + (used ? ' used' : ''), disabled: used, title: q.clue, onclick: () => pickClue(ci, ri) },
-            '$' + q.value, q.dd && !used ? h('span', { class: 'dd-mark' }, 'DD') : null);
+            hide ? letter(pos) : '$' + q.value,
+            hide && !used ? h('span', { class: 'host-val' }, '$' + q.value) : null,
+            q.dd && !used ? h('span', { class: 'dd-mark' }, 'DD') : null);
         })),
       ),
-      h('p', { class: 'muted small' }, 'Pick a clue. Only you see the "DD" marks. Used clues can be re-opened from the board after a mistake by switching rounds — or just adjust scores manually.'),
+      h('p', { class: 'muted small' }, S.settings.hideValues
+        ? 'Pick a clue. Players see only the letters, in this same order; the small $ values and "DD" marks are only shown to you.'
+        : 'Pick a clue. Only you see the "DD" marks. Used clues can be re-opened from the board after a mistake by switching rounds — or just adjust scores manually.'),
     ),
   );
 }
@@ -694,7 +760,7 @@ function renderClue(main) {
         h('button', { class: 'ghost', onclick: cancelClue, title: 'Close without using up this clue' }, 'Cancel clue'),
       );
     } else if (c.stage === 'open') {
-      status.append(h('div', { class: 'countdown', id: 'countdown' }, 'Buzzers open'));
+      status.append(c.deadline ? timerBar('buzz') : h('div', { class: 'countdown' }, 'Buzzers open'));
       controls.append(
         h('button', { onclick: closeBuzzers }, 'Close buzzers'),
         h('button', { onclick: () => revealAnswer() }, 'Reveal answer', h('kbd', {}, 'A')),
@@ -702,7 +768,8 @@ function renderClue(main) {
     } else if (c.stage === 'buzzed') {
       const t = team(c.winner.teamId);
       status.append(h('div', { class: 'buzz-banner', style: { background: t?.color } }, `${c.winner.name} · ${t?.name}`),
-        h('div', { class: 'muted small' }, `${c.winner.ms} ms after buzzers opened`));
+        h('div', { class: 'muted small' }, `${c.winner.ms} ms after buzzers opened`),
+        c.answerDeadline ? timerBar('answer') : null);
       controls.append(
         h('button', { class: 'good', onclick: () => judge(true) }, `✓ Correct +${formatScore(q.value)}`, h('kbd', {}, 'C')),
         h('button', { class: 'bad', onclick: () => judge(false) }, `✗ Wrong −${formatScore(q.value)}`, h('kbd', {}, 'X')),
@@ -733,7 +800,7 @@ function renderClue(main) {
   const hasMedia = q.media.length && c.stage !== 'wager';
   main.replaceChildren(h('div', { class: 'stack' },
     h('div', { class: 'clue-view', style: { minHeight: '40vh' } },
-      h('div', { class: 'clue-meta' }, `${cat.name} · ${formatScore(c.dd && c.wager != null ? c.wager : q.value)}`),
+      h('div', { class: 'clue-meta' }, `${cat.name} · ${S.settings.hideValues ? clueLetter(c.r, c.c, c.row) + ' · ' : ''}${formatScore(c.dd && c.wager != null ? c.wager : q.value)}`),
       c.stage === 'wager' ? null : h('div', { class: 'clue-text' }, q.clue || '(no clue text)'),
       mediaEl,
       c.stage === 'answer' ? h('div', { class: 'answer-text' }, q.answer || '(no answer set)') : null,
@@ -754,9 +821,14 @@ function renderClue(main) {
 }
 
 function tickCountdown() {
-  const el = $('#countdown');
-  if (!el || !S?.clue || S.clue.stage !== 'open') return;
-  el.textContent = S.clue.deadline ? `Buzzers open · ${Math.max(0, (S.clue.deadline - Date.now()) / 1000).toFixed(1)}s` : 'Buzzers open';
+  const c = S?.clue;
+  let timer = null;
+  if (c?.stage === 'open' && c.deadline) timer = { kind: 'buzz', endsAt: c.deadline, totalMs: c.deadlineTotal };
+  else if (c?.stage === 'buzzed' && c.answerDeadline) {
+    timer = { kind: 'answer', endsAt: c.answerDeadline, totalMs: c.answerTotal };
+    if (!c.answerExpired && Date.now() >= c.answerDeadline) { c.answerExpired = true; sfx('timeout'); }
+  }
+  updateTimerBars(timer);
 }
 
 function renderTeams() {
@@ -810,7 +882,10 @@ function renderLiveSettings() {
       [['choose', 'Players pick their team'], ['auto', 'Auto-balance new players'], ['host', 'Host assigns players']].map(([v, l]) => h('option', { value: v, selected: st.assignMode === v }, l)))),
     h('label', {}, 'Early-buzz lockout (ms)', h('input', { type: 'number', min: 0, step: 50, value: st.penaltyMs, onchange: (e) => { st.penaltyMs = Math.max(0, Number(e.target.value) || 0); changed(); } })),
     h('label', {}, 'Seconds to buzz (0 = no limit)', h('input', { type: 'number', min: 0, value: st.buzzSeconds, onchange: (e) => { st.buzzSeconds = Math.max(0, Number(e.target.value) || 0); changed(); } })),
+    h('label', {}, 'Seconds to answer (0 = no timer)', h('input', { type: 'number', min: 0, value: st.answerSeconds || 0, onchange: (e) => { st.answerSeconds = Math.max(0, Number(e.target.value) || 0); changed(); } })),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: st.autoOpen, onchange: (e) => { st.autoOpen = e.target.checked; changed(); } }), 'Auto-open buzzers when a clue appears'),
+    h('label', {}, 'Auto-open delay (seconds)', h('input', { type: 'number', min: 0, step: 0.5, value: st.autoOpenDelay || 0, onchange: (e) => { st.autoOpenDelay = Math.max(0, Number(e.target.value) || 0); changed(); } })),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!st.hideValues, onchange: (e) => { st.hideValues = e.target.checked; changed(); } }), 'Hide clue values from players (shuffled A, B, C…)'),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: st.playerAudio, onchange: (e) => { st.playerAudio = e.target.checked; changed(); } }), 'Clue sound on players\' devices'),
   );
 }

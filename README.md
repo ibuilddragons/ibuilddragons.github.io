@@ -36,13 +36,16 @@ The pages are:
 3. Click **Open display screen** and screen-share that window on Discord, Zoom or Meet. Use "share tab/window audio" if you want everyone to hear clue audio through the call.
 4. Players open the site, enter the room code and their name, and pick a team (or you assign them by dragging names between teams).
 5. Click **Start game**, then pick clues:
-   - **Space** opens the buzzers. Buzzing *before* they open locks that player out for a moment (configurable).
+   - **Space** opens the buzzers (or turn on auto-open, which opens them a few seconds after the clue appears). Buzzing *before* they open locks that player out until shortly *after* they open (configurable), so mashing never pays off.
+   - A timer bar shows how long is left to buzz, and after someone buzzes, how long they have to answer. The answer timer is only a guide: you still mark the answer right or wrong.
    - The first buzz locks everyone else out. **C** marks it correct, **X** wrong. A wrong answer locks out that team and re-opens buzzers for the others.
    - **A** reveals the answer, and **Enter** goes back to the board.
    - Daily Doubles ask you for the team's wager first. No buzzers are used.
    - Click a team's name or score to edit it. ★ marks which team picks next.
 
 Teams can have any number of players. Anyone on a team can buzz for it.
+
+With **Hide clue values from players** on, players and the display screen see each column shuffled and labelled A, B, C… instead of dollar values. The host sees the same letters with the real values underneath, so players can call out "Science, C".
 
 ## Boards and media
 

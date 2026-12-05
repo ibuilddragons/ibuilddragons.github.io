@@ -282,3 +282,33 @@ export function makeRound(name, cols, rows, base) {
     })),
   };
 }
+
+// ---------- Timer bar (shrinks and goes from green to red) ----------
+const TIMER_LABELS = { buzz: 'Buzzers open', answer: 'Time to answer' };
+
+/** A timer bar element; update it with updateTimerBars(). */
+export function timerBar(kind) {
+  return h('div', { class: 'timer-bar', 'data-kind': kind }, h('div', { class: 'fill' }), h('span', { class: 'lbl' }, TIMER_LABELS[kind] || ''));
+}
+
+/** Update every .timer-bar on the page. timer = { kind, endsAt, totalMs } or null. */
+export function updateTimerBars(timer) {
+  for (const el of document.querySelectorAll('.timer-bar')) {
+    if (!timer || el.dataset.kind !== timer.kind) continue;
+    const left = Math.max(0, timer.endsAt - Date.now());
+    const f = timer.totalMs > 0 ? Math.min(1, left / timer.totalMs) : 0;
+    el.firstChild.style.width = (f * 100).toFixed(1) + '%';
+    el.firstChild.style.background = `hsl(${Math.round(120 * f)} 75% 45%)`;
+    el.lastChild.textContent = left > 0 ? `${TIMER_LABELS[timer.kind]} · ${(left / 1000).toFixed(1)}s` : "Time's up";
+    el.classList.toggle('done', left <= 0);
+  }
+}
+
+/** "Category · B · $400" heading for a clue in public state (label/value may be hidden). */
+export function clueHeading(c) {
+  const amount = c.dd && c.wager != null ? formatScore(c.wager) : c.value != null ? formatScore(c.value) : null;
+  return [c.category, c.label, amount].filter(Boolean).join(' · ');
+}
+
+/** Text for a board cell in public state: a letter when values are hidden, else the $ value. */
+export const cellText = (q) => (!q ? '' : q.label || '$' + q.value);
