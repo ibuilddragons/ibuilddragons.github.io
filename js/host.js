@@ -1,7 +1,7 @@
 import {
   $, h, toast, copyText, uid, makeRoomCode, peerIdFor, joinUrl, siteBase, openPeer, keepPeerAlive,
   formatScore, sfx, MediaStage, isDataUrl, normalizeBoard, renderQR, TEAM_COLORS, MAX_TEAMS,
-  timerBar, updateTimerBars,
+  timerBar, updateTimerBars, updateStream, ClueClock,
 } from './common.js';
 import { listBoards, getBoard, kvGet, kvSet, kvDel, listBundledBoards, fetchBundledBoard } from './store.js';
 
@@ -13,9 +13,9 @@ let S = null;
 let peer = null;
 const conns = new Map();     // clientId -> DataConnection (players)
 const displays = new Set();  // display connections
-const penalties = new Map(); // clientId -> timestamp until which buzzes are ignored
-let buzzTimer = null;
+let buzzTimer = null;        // fires when the current clue's time limit runs out
 let mediaStage = null;
+const hostClock = new ClueClock(); // the host's view of the reading clock, same as players'
 
 // ======================================================================
 // Setup screen
@@ -106,11 +106,9 @@ async function createRoom() {
       board,
       settings: {
         assignMode: $('#assignMode').value,
-        penaltyMs: Math.max(0, Number($('#penaltyMs').value) || 0),
-        buzzSeconds: Math.max(0, Number($('#buzzSeconds').value) || 0),
+        readCps: Math.max(1, Number($('#readCps').value) || 14),
+        graceSeconds: Math.max(0, Number($('#graceSeconds').value) || 0),
         answerSeconds: Math.max(0, Number($('#answerSeconds').value) || 0),
-        autoOpen: $('#autoOpen').checked,
-        autoOpenDelay: Math.max(0, Number($('#autoOpenDelay').value) || 0),
         hideValues: $('#hideValues').checked,
         playerAudio: $('#playerAudio').checked,
       },
@@ -135,7 +133,15 @@ async function createRoom() {
 async function resume(session) {
   S = session;
   S.log = S.log || [];
-  if (S.clue && S.clue.stage === 'open') S.clue.stage = 'reading';
+  if (S.clue) {
+    const c = S.clue;
+    c.cps = c.cps || readCps();
+    c.graceMs = c.graceMs ?? (c.dd ? 0 : graceMs());
+    c.elapsedMs = c.elapsedMs || 0;
+    c.runStart = null;
+    if (['reading', 'open'].includes(c.stage) && !c.dd) c.stage = 'paused';
+    else if (c.stage === 'reading') c.stage = 'ready';
+  }
   $('#resumeBtn').disabled = true;
   $('#setupStatus').textContent = 'Reconnecting room ' + S.code + '…';
   try {
@@ -256,7 +262,8 @@ const round = () => S.board.rounds[S.roundIndex];
 const clueKey = (r, c, row) => `${r}:${c}:${row}`;
 const clueData = (c = S.clue) => c && S.board.rounds[c.r].categories[c.c].clues[c.row];
 const team = (id) => S.teams.find((t) => t.id === id);
-const textVisible = () => S.clue && S.clue.stage !== 'wager';
+// Text and media are shown once the host starts reading; media data is sent earlier so it's ready.
+const textVisible = () => S.clue && !['wager', 'ready'].includes(S.clue.stage);
 
 function publicMedia() {
   if (!textVisible()) return [];
@@ -267,7 +274,7 @@ function publicMedia() {
 }
 
 function sendClueMedia(conn) {
-  if (!textVisible()) return;
+  if (!S.clue || S.clue.stage === 'wager') return;
   const q = clueData();
   q.media.forEach((m, i) => {
     if (!isDataUrl(m.src)) return;
@@ -293,14 +300,6 @@ function colOrder(r, ci) {
   return S.order[k];
 }
 const clueLetter = (r, ci, ri) => letter(colOrder(r, ci).indexOf(ri));
-
-/** The running timer for the current clue, if any (sent as time remaining). */
-function clueTimer() {
-  const c = S.clue;
-  if (c?.stage === 'open' && c.deadline) return { kind: 'buzz', remainingMs: Math.max(0, c.deadline - Date.now()), totalMs: c.deadlineTotal };
-  if (c?.stage === 'buzzed' && c.answerDeadline) return { kind: 'answer', remainingMs: Math.max(0, c.answerDeadline - Date.now()), totalMs: c.answerTotal };
-  return null;
-}
 
 function publicState() {
   const rd = round();
@@ -332,12 +331,14 @@ function publicState() {
       category: S.board.rounds[c.r].categories[c.c].name,
       value: S.settings.hideValues && c.stage !== 'answer' ? null : q.value,
       label: S.settings.hideValues ? clueLetter(c.r, c.c, c.row) : null,
-      timer: clueTimer(),
       dd: !!c.dd,
       ddTeam: c.ddTeam || null,
       wager: c.wager ?? null,
       stage: c.stage,
-      text: textVisible() ? q.clue : null,
+      text: textVisible() ? q.clue || '' : null,
+      // The reading clock: clients work out how much text to show and how much time is left.
+      progress: textVisible() ? { elapsedMs: clueElapsed(c), running: !!c.runStart, cps: c.cps, limitMs: clueLimitMs(c), full: !!c.full } : null,
+      answerTimer: c.answerDeadline && ['buzzed', 'ddclue'].includes(c.stage) ? { remainingMs: Math.max(0, c.answerDeadline - Date.now()), totalMs: c.answerTotal } : null,
       media: publicMedia(),
       winner: c.winner || null,
       lockedTeams: c.lockedTeams,
@@ -357,7 +358,9 @@ function changed() {
   queueMicrotask(() => {
     pending = false;
     if (S.clue) allConns().forEach(sendClueMedia);
-    broadcast({ t: 'state', s: publicState() });
+    const st = publicState();
+    hostClock.set(st.clue);
+    broadcast({ t: 'state', s: st });
     renderGame();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveSession, 400);
@@ -385,116 +388,119 @@ function pickClue(ci, ri) {
   const q = round().categories[ci].clues[ri];
   S.phase = 'clue';
   S.log = [];
-  S.clue = { r: S.roundIndex, c: ci, row: ri, dd: q.dd, stage: q.dd ? 'wager' : 'reading', lockedTeams: [], winner: null, buzzes: [] };
+  // Reading speed and grace time are fixed per clue, so changing a setting mid-clue can't make the text jump.
+  S.clue = {
+    r: S.roundIndex, c: ci, row: ri, dd: q.dd, stage: q.dd ? 'wager' : 'ready', lockedTeams: [], winner: null,
+    cps: readCps(), graceMs: q.dd ? 0 : graceMs(), elapsedMs: 0, runStart: null, full: false,
+  };
   if (q.dd) {
     S.clue.ddTeam = (team(S.control) || S.teams[0])?.id || null;
     S.clue.wager = null;
   }
   addLog(`Opened ${round().categories[ci].name || 'clue'} for ${formatScore(q.value)}${q.dd ? ' (Daily Double)' : ''}`);
-  if (!q.dd && S.settings.autoOpen) scheduleAutoOpen();
   changed();
-}
-
-let autoOpenTimer = null;
-function scheduleAutoOpen() {
-  clearTimeout(autoOpenTimer);
-  const c = S.clue;
-  const ms = Math.max(0, Number(S.settings.autoOpenDelay) || 0) * 1000;
-  if (!ms) { openBuzzers(true); return; }
-  autoOpenTimer = setTimeout(() => { if (S.clue === c && c.stage === 'reading') openBuzzers(true); }, ms);
 }
 
 function setWager(teamId, wager) {
   if (!S.clue || S.clue.stage !== 'wager') return;
   S.clue.ddTeam = teamId;
   S.clue.wager = Math.max(0, Math.round(Number(wager) || 0));
-  S.clue.stage = 'ddclue';
+  S.clue.stage = 'ready';
   addLog(`${team(teamId)?.name} wagers ${formatScore(S.clue.wager)}`);
   changed();
 }
 
-function openBuzzers(silent) {
+// ---------- Clue reading clock ----------
+// The clue text appears at c.cps characters per second. The clue's time limit is the time
+// the text takes to appear plus c.graceMs, and it only runs while the text is streaming:
+// a buzz pauses both, and the host resumes them after a wrong answer.
+const readCps = () => Math.max(1, Number(S.settings.readCps) || 14);
+const graceMs = () => Math.max(0, Number(S.settings.graceSeconds ?? 5)) * 1000;
+const clueLen = (c = S.clue) => (clueData(c).clue || '').length;
+const clueLimitMs = (c = S.clue) => Math.ceil((clueLen(c) / c.cps) * 1000) + c.graceMs;
+const clueElapsed = (c = S.clue) => c.elapsedMs + (c.runStart ? Date.now() - c.runStart : 0);
+const charsShown = (c = S.clue) => (c.full ? clueLen(c) : Math.min(clueLen(c), Math.floor((clueElapsed(c) * c.cps) / 1000)));
+
+function runClock() {
   const c = S.clue;
-  if (!c || !['reading', 'timeout'].includes(c.stage) || c.dd) return;
-  if (S.teams.every((t) => c.lockedTeams.includes(t.id))) { toast('Every team is locked out'); return; }
-  clearTimeout(autoOpenTimer);
-  c.stage = 'open';
+  c.runStart = Date.now();
+  clearTimeout(buzzTimer);
+  buzzTimer = setTimeout(clockDone, Math.max(0, clueLimitMs(c) - c.elapsedMs));
+}
+
+function pauseClock() {
+  const c = S.clue;
+  clearTimeout(buzzTimer);
+  if (!c?.runStart) return;
+  c.elapsedMs = Math.min(clueElapsed(c), clueLimitMs(c));
+  c.runStart = null;
+}
+
+function clockDone() {
+  const c = S.clue;
+  if (!c || c.stage !== 'reading') return;
+  pauseClock();
+  c.elapsedMs = clueLimitMs(c);
+  if (c.dd) {
+    // Daily Double: once the text is complete, the team's answer time starts.
+    c.stage = 'ddclue';
+    startAnswerTimer();
+  } else {
+    c.full = true;
+    c.stage = 'timeout';
+    addLog('Time ran out');
+    broadcast({ t: 'sfx', kind: 'timeout' });
+    sfx('timeout');
+  }
+  changed();
+}
+
+function startAnswerTimer() {
+  const c = S.clue;
+  const secs = Math.max(0, Number(S.settings.answerSeconds) || 0);
+  c.answerDeadline = secs ? Date.now() + secs * 1000 : null;
+  c.answerTotal = secs * 1000;
+  c.answerExpired = false;
+}
+
+/** Space: start reading the clue, or resume it after a wrong answer. */
+function startReading() {
+  const c = S.clue;
+  if (!c || !['ready', 'paused'].includes(c.stage)) return;
+  const resuming = c.stage === 'paused';
+  c.stage = 'reading';
   c.winner = null;
   c.answerDeadline = null;
-  c.openedAt = Date.now();
-  c.deadline = S.settings.buzzSeconds ? c.openedAt + S.settings.buzzSeconds * 1000 : null;
-  c.deadlineTotal = S.settings.buzzSeconds * 1000;
-  c.token = uid();
-  if (S.settings.penaltyMs > 0) {
-    for (const id of c.early || []) {
-      penalties.set(id, c.openedAt + S.settings.penaltyMs);
-      const pc = conns.get(id);
-      if (pc) send(pc, { t: 'penalty', ms: S.settings.penaltyMs });
-    }
+  runClock();
+  if (resuming) {
+    addLog('Resumed reading');
+    broadcast({ t: 'mediaCmd', cmd: 'resume' });
+    mediaStage?.resume();
   }
-  c.early = [];
-  clearTimeout(buzzTimer);
-  if (c.deadline) {
-    const token = c.token;
-    buzzTimer = setTimeout(() => {
-      if (S.clue && S.clue.token === token && S.clue.stage === 'open') {
-        S.clue.stage = 'timeout';
-        addLog('Time ran out');
-        broadcast({ t: 'sfx', kind: 'timeout' });
-        sfx('timeout');
-        changed();
-      }
-    }, c.deadline - c.openedAt);
-  }
-  if (!silent) addLog('Buzzers open');
-  broadcast({ t: 'sfx', kind: 'open' });
   changed();
 }
 
-function closeBuzzers() {
-  if (S.clue?.stage !== 'open') return;
-  clearTimeout(buzzTimer);
-  S.clue.stage = 'timeout';
-  addLog('Buzzers closed');
-  changed();
-}
-
-function onBuzz(p, conn) {
+function onBuzz(p) {
   const c = S.clue;
   const now = Date.now();
   if (!c || c.dd || !team(p.teamId)) return;
   if (c.stage === 'reading') {
-    // An early buzz locks the player out until penaltyMs *after* the buzzers open,
-    // so mashing before they open can never win the race.
-    if (S.settings.penaltyMs > 0) {
-      c.early = c.early || [];
-      if (!c.early.includes(p.clientId)) {
-        c.early.push(p.clientId);
-        addLog(`${p.name} buzzed early`);
-        changed();
-      }
-      send(conn, { t: 'penalty', untilOpen: true, ms: S.settings.penaltyMs });
-    }
-    return;
-  }
-  if (c.stage === 'open') {
     if (c.lockedTeams.includes(p.teamId)) return;
-    if ((penalties.get(p.clientId) || 0) > now) { send(conn, { t: 'penalty', ms: penalties.get(p.clientId) - now }); return; }
-    clearTimeout(buzzTimer);
+    pauseClock();
     c.stage = 'buzzed';
-    c.winner = { clientId: p.clientId, name: p.name, teamId: p.teamId, ms: now - c.openedAt };
-    const answerSecs = S.settings.answerSeconds || 0;
-    c.answerDeadline = answerSecs ? now + answerSecs * 1000 : null;
-    c.answerTotal = answerSecs * 1000;
-    c.answerExpired = false;
-    addLog(`🔔 ${p.name} (${team(p.teamId).name}) — ${now - c.openedAt} ms`);
+    const shown = charsShown(c);
+    c.winner = { clientId: p.clientId, name: p.name, teamId: p.teamId, at: now, shown };
+    startAnswerTimer();
+    addLog(`🔔 ${p.name} (${team(p.teamId).name}) — after ${shown} of ${clueLen(c)} characters`);
+    broadcast({ t: 'mediaCmd', cmd: 'pause' });
+    mediaStage?.stop();
     broadcast({ t: 'sfx', kind: 'buzz' });
     sfx('buzz');
     changed();
     return;
   }
   if (c.stage === 'buzzed' && c.winner && c.winner.clientId !== p.clientId && !c.lockedTeams.includes(p.teamId)) {
-    addLog(`…${p.name} (${team(p.teamId).name}) +${now - c.openedAt - c.winner.ms} ms late`);
+    addLog(`…${p.name} (${team(p.teamId).name}) +${now - c.winner.at} ms late`);
     changed();
   }
 }
@@ -504,7 +510,8 @@ function judge(correct) {
   if (!c) return;
   const q = clueData();
   if (c.dd) {
-    if (c.stage !== 'ddclue') return;
+    if (!['reading', 'ddclue'].includes(c.stage)) return;
+    pauseClock();
     const t = team(c.ddTeam);
     if (t) t.score += correct ? c.wager : -c.wager;
     if (correct && t) S.control = t.id;
@@ -525,19 +532,27 @@ function judge(correct) {
     S.control = c.winner.teamId;
     c.result = { teamId: c.winner.teamId, correct: true, amount: q.value };
     revealAnswer(true);
-  } else {
-    c.lockedTeams.push(c.winner.teamId);
-    c.winner = null;
-    const remaining = S.teams.filter((tm) => !c.lockedTeams.includes(tm.id));
-    if (!remaining.length) { c.stage = 'timeout'; addLog('All teams locked out'); changed(); }
-    else { c.stage = 'reading'; openBuzzers(true); addLog('Buzzers re-opened for other teams'); }
+    return;
   }
+  c.lockedTeams.push(c.winner.teamId);
+  c.winner = null;
+  c.answerDeadline = null;
+  if (S.teams.every((tm) => c.lockedTeams.includes(tm.id))) {
+    c.full = true;
+    c.stage = 'timeout';
+    addLog('All teams locked out');
+  } else {
+    c.stage = 'paused';
+  }
+  changed();
 }
 
 function revealAnswer(fromJudge) {
   const c = S.clue;
-  if (!c) return;
-  clearTimeout(buzzTimer);
+  if (!c || c.stage === 'wager') return;
+  pauseClock();
+  c.full = true;
+  c.answerDeadline = null;
   c.stage = 'answer';
   S.used[clueKey(c.r, c.c, c.row)] = true;
   if (!fromJudge) addLog('Answer revealed');
@@ -752,41 +767,43 @@ function renderClue(main) {
     setTimeout(() => wager.focus(), 30);
   } else {
     if (c.dd) status.append(h('div', { class: 'muted' }, `Daily Double · ${team(c.ddTeam)?.name} wagered ${formatScore(c.wager)}`));
-    if (c.stage === 'reading') {
-      status.append(h('div', { class: 'muted' }, c.lockedTeams.length ? 'Buzzers closed.' : 'Read the clue, then open the buzzers.'));
+    const clueBar = !c.full && ['reading', 'buzzed', 'paused'].includes(c.stage) ? timerBar('clue') : null;
+    const judgeButtons = (amount) => [
+      h('button', { class: 'good', onclick: () => judge(true) }, `✓ Correct +${formatScore(amount)}`, h('kbd', {}, 'C')),
+      h('button', { class: 'bad', onclick: () => judge(false) }, `✗ Wrong −${formatScore(amount)}`, h('kbd', {}, 'X')),
+    ];
+    if (c.stage === 'ready') {
+      status.append(h('div', { class: 'muted' }, `Press Space when you start reading. The text appears for players at ${c.cps} characters per second; read along with it.`));
       controls.append(
-        h('button', { class: 'primary', onclick: () => openBuzzers() }, 'Open buzzers', h('kbd', {}, 'Space')),
-        h('button', { onclick: () => revealAnswer() }, 'Reveal answer', h('kbd', {}, 'A')),
+        h('button', { class: 'primary', onclick: startReading }, 'Start reading', h('kbd', {}, 'Space')),
         h('button', { class: 'ghost', onclick: cancelClue, title: 'Close without using up this clue' }, 'Cancel clue'),
       );
-    } else if (c.stage === 'open') {
-      status.append(c.deadline ? timerBar('buzz') : h('div', { class: 'countdown' }, 'Buzzers open'));
+    } else if (c.stage === 'reading') {
+      status.append(clueBar, h('div', { class: 'muted small' }, c.dd ? `${team(c.ddTeam)?.name} answers once the clue is complete.` : 'Buzzers are open while the text appears.'));
       controls.append(
-        h('button', { onclick: closeBuzzers }, 'Close buzzers'),
+        ...(c.dd ? judgeButtons(c.wager) : []),
         h('button', { onclick: () => revealAnswer() }, 'Reveal answer', h('kbd', {}, 'A')),
       );
     } else if (c.stage === 'buzzed') {
       const t = team(c.winner.teamId);
       status.append(h('div', { class: 'buzz-banner', style: { background: t?.color } }, `${c.winner.name} · ${t?.name}`),
-        h('div', { class: 'muted small' }, `${c.winner.ms} ms after buzzers opened`),
-        c.answerDeadline ? timerBar('answer') : null);
+        h('div', { class: 'muted small' }, `Buzzed after ${c.winner.shown} of ${clueLen(c)} characters`),
+        c.answerDeadline ? timerBar('answer') : null, clueBar);
+      controls.append(...judgeButtons(q.value));
+    } else if (c.stage === 'paused') {
+      status.append(h('div', { class: 'muted' }, 'Clue paused. Press Space to resume reading where you left off.'), clueBar);
       controls.append(
-        h('button', { class: 'good', onclick: () => judge(true) }, `✓ Correct +${formatScore(q.value)}`, h('kbd', {}, 'C')),
-        h('button', { class: 'bad', onclick: () => judge(false) }, `✗ Wrong −${formatScore(q.value)}`, h('kbd', {}, 'X')),
+        h('button', { class: 'primary', onclick: startReading }, 'Resume reading', h('kbd', {}, 'Space')),
+        h('button', { onclick: () => revealAnswer() }, 'Reveal answer', h('kbd', {}, 'A')),
       );
     } else if (c.stage === 'ddclue') {
       const t = team(c.ddTeam);
-      status.append(h('div', { class: 'buzz-banner', style: { background: t?.color } }, `${t?.name} answers`));
-      controls.append(
-        h('button', { class: 'good', onclick: () => judge(true) }, `✓ Correct +${formatScore(c.wager)}`, h('kbd', {}, 'C')),
-        h('button', { class: 'bad', onclick: () => judge(false) }, `✗ Wrong −${formatScore(c.wager)}`, h('kbd', {}, 'X')),
-      );
+      status.append(h('div', { class: 'buzz-banner', style: { background: t?.color } }, `${t?.name} answers`),
+        c.answerDeadline ? timerBar('answer') : null);
+      controls.append(...judgeButtons(c.wager));
     } else if (c.stage === 'timeout') {
-      status.append(h('div', { class: 'muted' }, c.lockedTeams.length >= S.teams.length ? 'Every team is locked out.' : 'No one buzzed in time.'));
-      controls.append(
-        h('button', { class: 'primary', onclick: () => revealAnswer() }, 'Reveal answer', h('kbd', {}, 'A')),
-        c.lockedTeams.length < S.teams.length ? h('button', { onclick: () => openBuzzers() }, 'Re-open buzzers', h('kbd', {}, 'Space')) : null,
-      );
+      status.append(h('div', { class: 'muted' }, c.lockedTeams.length >= S.teams.length ? 'Every team is locked out.' : 'Time ran out. Buzzers are closed.'));
+      controls.append(h('button', { class: 'primary', onclick: () => revealAnswer() }, 'Reveal answer', h('kbd', {}, 'A')));
     } else if (c.stage === 'answer') {
       if (c.result) {
         const t = team(c.result.teamId);
@@ -797,11 +814,11 @@ function renderClue(main) {
     if (c.lockedTeams.length && c.stage !== 'answer') status.append(h('div', { class: 'muted small' }, 'Locked out: ' + c.lockedTeams.map((id) => team(id)?.name).join(', ')));
   }
 
-  const hasMedia = q.media.length && c.stage !== 'wager';
+  const hasMedia = q.media.length && textVisible();
   main.replaceChildren(h('div', { class: 'stack' },
     h('div', { class: 'clue-view', style: { minHeight: '40vh' } },
       h('div', { class: 'clue-meta' }, `${cat.name} · ${S.settings.hideValues ? clueLetter(c.r, c.c, c.row) + ' · ' : ''}${formatScore(c.dd && c.wager != null ? c.wager : q.value)}`),
-      c.stage === 'wager' ? null : h('div', { class: 'clue-text' }, q.clue || '(no clue text)'),
+      c.stage === 'wager' ? null : h('div', { class: 'clue-text', id: 'hostClueText' }, q.clue ? '' : '(no clue text)'),
       mediaEl,
       c.stage === 'answer' ? h('div', { class: 'answer-text' }, q.answer || '(no answer set)') : null,
     ),
@@ -815,20 +832,24 @@ function renderClue(main) {
     ) : null,
   ));
 
-  const items = c.stage === 'wager' ? [] : q.media.map((m) => ({ kind: m.kind, src: isDataUrl(m.src) ? m.src : new URL(m.src, siteBase()).href }));
+  const items = !textVisible() ? [] : q.media.map((m) => ({ kind: m.kind, src: isDataUrl(m.src) ? m.src : new URL(m.src, siteBase()).href }));
   mediaStage.show(clueKey(c.r, c.c, c.row), items);
+  if (c.stage === 'buzzed' || c.stage === 'paused') mediaStage.stop();
   tickCountdown();
 }
 
+/** Runs every 100 ms: advances the host's view of the streaming text and the timer bars. */
 function tickCountdown() {
   const c = S?.clue;
-  let timer = null;
-  if (c?.stage === 'open' && c.deadline) timer = { kind: 'buzz', endsAt: c.deadline, totalMs: c.deadlineTotal };
-  else if (c?.stage === 'buzzed' && c.answerDeadline) {
-    timer = { kind: 'answer', endsAt: c.answerDeadline, totalMs: c.answerTotal };
-    if (!c.answerExpired && Date.now() >= c.answerDeadline) { c.answerExpired = true; sfx('timeout'); }
+  if (!c || c.stage === 'wager') return;
+  const q = clueData(c);
+  // The host sees the whole clue, with the part players can't see yet dimmed.
+  updateStream($('#hostClueText'), q.clue || '', textVisible() ? charsShown(c) : 0, true);
+  updateTimerBars(hostClock.timers());
+  if (c.answerDeadline && !c.answerExpired && Date.now() >= c.answerDeadline && ['buzzed', 'ddclue'].includes(c.stage)) {
+    c.answerExpired = true;
+    sfx('timeout');
   }
-  updateTimerBars(timer);
 }
 
 function renderTeams() {
@@ -880,11 +901,9 @@ function renderLiveSettings() {
   $('#liveSettings').replaceChildren(
     h('label', {}, 'Team assignment', h('select', { onchange: (e) => { st.assignMode = e.target.value; changed(); } },
       [['choose', 'Players pick their team'], ['auto', 'Auto-balance new players'], ['host', 'Host assigns players']].map(([v, l]) => h('option', { value: v, selected: st.assignMode === v }, l)))),
-    h('label', {}, 'Early-buzz lockout (ms)', h('input', { type: 'number', min: 0, step: 50, value: st.penaltyMs, onchange: (e) => { st.penaltyMs = Math.max(0, Number(e.target.value) || 0); changed(); } })),
-    h('label', {}, 'Seconds to buzz (0 = no limit)', h('input', { type: 'number', min: 0, value: st.buzzSeconds, onchange: (e) => { st.buzzSeconds = Math.max(0, Number(e.target.value) || 0); changed(); } })),
+    h('label', {}, 'Reading speed (characters per second)', h('input', { type: 'number', min: 1, step: 1, value: st.readCps ?? 14, onchange: (e) => { st.readCps = Math.max(1, Number(e.target.value) || 14); changed(); } })),
+    h('label', {}, 'Extra seconds after the clue is shown', h('input', { type: 'number', min: 0, step: 1, value: st.graceSeconds ?? 5, onchange: (e) => { st.graceSeconds = Math.max(0, Number(e.target.value) || 0); changed(); } })),
     h('label', {}, 'Seconds to answer (0 = no timer)', h('input', { type: 'number', min: 0, value: st.answerSeconds || 0, onchange: (e) => { st.answerSeconds = Math.max(0, Number(e.target.value) || 0); changed(); } })),
-    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: st.autoOpen, onchange: (e) => { st.autoOpen = e.target.checked; changed(); } }), 'Auto-open buzzers when a clue appears'),
-    h('label', {}, 'Auto-open delay (seconds)', h('input', { type: 'number', min: 0, step: 0.5, value: st.autoOpenDelay || 0, onchange: (e) => { st.autoOpenDelay = Math.max(0, Number(e.target.value) || 0); changed(); } })),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!st.hideValues, onchange: (e) => { st.hideValues = e.target.checked; changed(); } }), 'Hide clue values from players (shuffled A, B, C…)'),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: st.playerAudio, onchange: (e) => { st.playerAudio = e.target.checked; changed(); } }), 'Clue sound on players\' devices'),
   );
@@ -895,7 +914,7 @@ function onKey(e) {
   const c = S.clue;
   if (!c) return;
   const k = e.key.toLowerCase();
-  if (k === ' ' && ['reading', 'timeout'].includes(c.stage)) { e.preventDefault(); openBuzzers(); }
+  if (k === ' ' && ['ready', 'paused'].includes(c.stage)) { e.preventDefault(); startReading(); }
   else if (k === 'c') judge(true);
   else if (k === 'x') judge(false);
   else if (k === 'a' && !['answer', 'wager'].includes(c.stage)) revealAnswer();

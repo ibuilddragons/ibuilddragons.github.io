@@ -186,3 +186,5 @@ dialog::backdrop { background: #000a; }
 .timer-bar.done { border-color: var(--bad); }
 .timer-bar.done .lbl { color: #ffd6d6; }
 .board .cell .host-val { font-size: .38em; display: block; color: var(--muted); text-shadow: none; }
+.timer-bar.paused .fill { opacity: .55; }
+.clue-text .unread { opacity: .3; text-shadow: none; }

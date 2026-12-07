@@ -86,18 +86,14 @@
             <option value="host">Host assigns players</option>
           </select>
         </label>
-        <label>Early-buzz lockout (ms) — buzzing before the buzzers open locks that player out for this long after they open
-          <input type="number" id="penaltyMs" min="0" step="50" value="500">
+        <label>Reading speed (characters per second) — the clue appears at this pace; read along with it. About 14 is a normal speaking pace
+          <input type="number" id="readCps" min="1" step="1" value="14">
         </label>
-        <label>Seconds to buzz in once buzzers open (0 = no limit)
-          <input type="number" id="buzzSeconds" min="0" step="1" value="8">
+        <label>Extra seconds to buzz after the clue is fully shown — the clue's time limit is its reading time plus this
+          <input type="number" id="graceSeconds" min="0" step="1" value="5">
         </label>
         <label>Seconds to answer after buzzing in (0 = no timer) — a visible timer only; you still judge
           <input type="number" id="answerSeconds" min="0" step="1" value="10">
-        </label>
-        <label class="check"><input type="checkbox" id="autoOpen"> Open buzzers automatically when a clue appears</label>
-        <label>…after this many seconds (time to read the clue; 0 = instantly, which makes early buzzing impossible to catch)
-          <input type="number" id="autoOpenDelay" min="0" step="0.5" value="3">
         </label>
         <label class="check"><input type="checkbox" id="hideValues"> Hide clue values from players (each column is shuffled and labelled A, B, C… instead of $)</label>
         <label class="check"><input type="checkbox" id="playerAudio" checked> Play clue audio/video sound on players' devices</label>

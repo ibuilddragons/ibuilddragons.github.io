@@ -1,4 +1,4 @@
-import { $, h, uid, normCode, formatScore, sfx, MediaStage, MediaCache, toast, timerBar, updateTimerBars, clueHeading, cellText } from './common.js';
+import { $, h, uid, normCode, formatScore, sfx, MediaStage, MediaCache, toast, timerBar, updateTimerBars, updateStream, ClueClock, clueHeading, cellText } from './common.js';
 import { GameClient } from './client.js';
 
 const params = new URLSearchParams(location.search);
@@ -12,11 +12,8 @@ let client = null;
 let state = null;
 let myId = null;
 let myName = '';
-let penaltyUntil = 0;
-let pendingBuzz = null;     // clue key + open timestamp we buzzed on
-let penaltyHold = null;     // clue key: buzzed early, locked until the buzzers open (+ penaltyHoldMs)
-let penaltyHoldMs = 0;
-let timer = null;           // { kind, endsAt, totalMs } for the timer bar
+let pendingBuzz = null;     // clue key we just buzzed on (waiting for the host's answer)
+const clock = new ClueClock(); // how much clue text to show and how much time is left
 let muted = store.get(localStorage, 'bb-muted') === '1';
 const cache = new MediaCache();
 const stage = new MediaStage(h('div', { class: 'media' }));
@@ -92,11 +89,8 @@ function onMessage(msg) {
     case 'state': {
       const prevKey = state?.clue?.key;
       state = msg.s;
-      const tm = state.clue?.timer;
-      timer = tm ? { kind: tm.kind, endsAt: Date.now() + tm.remainingMs, totalMs: tm.totalMs } : null;
-      if (state.clue?.key !== prevKey) { pendingBuzz = null; penaltyHold = null; }
-      if (!['reading', 'open'].includes(state.clue?.stage)) penaltyHold = null;
-      if (state.clue?.stage !== 'open') pendingBuzz = null;
+      clock.set(state.clue);
+      if (state.clue?.key !== prevKey || state.clue?.stage !== 'reading') pendingBuzz = null;
       if (state.clue?.winner?.clientId === myId && prevWinner !== myId && !muted) { sfx('buzz'); navigator.vibrate?.([60, 40, 60]); }
       prevWinner = state.clue?.winner?.clientId || null;
       render();
@@ -107,16 +101,9 @@ function onMessage(msg) {
       render();
       break;
     case 'mediaCmd':
-      if (msg.cmd === 'play') stage.play(); else stage.stop();
-      break;
-    case 'penalty':
-      if (msg.untilOpen) { penaltyHold = state?.clue?.key || null; penaltyHoldMs = msg.ms; }
-      else { penaltyHold = null; penaltyUntil = Date.now() + msg.ms; }
-      pendingBuzz = null;
-      if (!muted) sfx('early');
-      navigator.vibrate?.(150);
-      render();
-      setTimeout(render, msg.ms + 20);
+      if (msg.cmd === 'play') stage.play();
+      else if (msg.cmd === 'resume') stage.resume();
+      else stage.stop();
       break;
   }
 }
@@ -164,11 +151,16 @@ function render() {
     if (c.stage === 'wager') {
       stage.clear();
       card.append(h('div', { class: 'dd-banner' }, 'DAILY DOUBLE'), h('div', {}, `${teamById(c.ddTeam)?.name || 'A team'} is making a wager…`));
+    } else if (c.stage === 'ready') {
+      stage.clear();
+      card.append(h('div', { class: 'waiting', style: { padding: '1rem 0' } }, 'Get ready… the host is about to read the clue.'));
     } else {
-      card.append(h('div', { class: 'clue-text' }, c.text || ''));
+      card.append(h('div', { class: 'clue-text', id: 'pClueText' }));
       card.append(stage.el);
       stage.show(c.key, cache.resolve(c.media), { allowSound: state.settings.playerAudio });
-      if (timer) card.append(timerBar(timer.kind));
+      if (['buzzed', 'paused'].includes(c.stage)) stage.stop();
+      if (c.stage === 'paused') card.append(h('div', { class: 'muted small' }, 'Paused. The host will resume the clue.'));
+      for (const tm of clock.timers()) card.append(timerBar(tm.kind));
       if (c.stage === 'answer') card.append(h('div', { class: 'answer-text' }, c.answer || ''));
       if (c.result && c.stage === 'answer') {
         const rt = teamById(c.result.teamId);
@@ -189,7 +181,7 @@ function render() {
     }, h('div', { class: 'name' }, tm.name), h('div', { class: 'pts' + (tm.score < 0 ? ' neg' : '') }, formatScore(tm.score))))));
   }
   main.replaceChildren(...parts);
-  updateTimerBars(timer);
+  tick();
   renderBuzzer();
 }
 
@@ -207,21 +199,19 @@ function renderBoard() {
 }
 
 function buzzerState() {
-  const now = Date.now();
   const t = myTeam();
   const c = state?.clue;
   if (!state) return ['armed', 'WAIT', 'Connecting…', true];
   if (!t) return ['armed', 'NO TEAM', state.settings.assignMode === 'choose' ? 'Pick a team above' : 'Waiting for the host to assign you', true];
-  if (c && penaltyHold === c.key) return ['penalty', 'TOO EARLY', `Locked until ${(penaltyHoldMs / 1000).toFixed(1)}s after the buzzers open`, true];
-  if (now < penaltyUntil) return ['penalty', 'TOO EARLY', 'Locked out for a moment', true];
   if (state.phase !== 'clue' || !c) return ['armed', 'WAIT', state.phase === 'lobby' ? 'The game will start soon' : 'Waiting for a clue', true];
   if (c.dd) return ['other', 'DAILY DOUBLE', `${teamById(c.ddTeam)?.name || 'One team'} plays this clue`, true];
   if (c.stage === 'answer') return ['armed', '—', '', true];
   if (c.lockedTeams.includes(t.id)) return ['locked', 'LOCKED OUT', 'Your team already tried this one', true];
-  if (c.stage === 'reading') return ['armed', 'WAIT…', 'Buzzing before the buzzers open locks you out briefly', false];
-  if (c.stage === 'open') {
+  if (c.stage === 'ready') return ['armed', 'WAIT', 'The host is about to read the clue', true];
+  if (c.stage === 'paused') return ['armed', 'WAIT', 'The host will resume the clue', true];
+  if (c.stage === 'reading') {
     if (pendingBuzz === c.key) return ['open', '…', 'Sending', true];
-    return ['open', 'BUZZ!', 'Tap or press Space', false];
+    return ['open', 'BUZZ!', 'Only if you know it: a wrong answer costs points', false];
   }
   if (c.stage === 'buzzed' && c.winner) {
     if (c.winner.clientId === myId) return ['won', "YOU'RE IN!", 'Say your answer', true];
@@ -246,7 +236,7 @@ function pressBuzz() {
   if (!c) return;
   if (!client.send({ t: 'buzz' })) { toast('Not connected'); return; }
   navigator.vibrate?.(25);
-  if (c.stage === 'open') { pendingBuzz = c.key; renderBuzzer(); }
+  if (c.stage === 'reading') { pendingBuzz = c.key; renderBuzzer(); }
 }
 
 $('#buzz').addEventListener('pointerdown', (e) => { e.preventDefault(); pressBuzz(); });
@@ -261,9 +251,15 @@ $('#muteBtn').onclick = () => {
   render();
 };
 
+/** Advance the streaming clue text and the timer bars. */
+function tick() {
+  const c = state?.clue;
+  if (c?.text != null) updateStream($('#pClueText'), c.text, clock.shown());
+  updateTimerBars(clock.timers());
+}
+
 setInterval(() => {
-  updateTimerBars(timer);
-  if (penaltyUntil && Date.now() > penaltyUntil) { penaltyUntil = 0; renderBuzzer(); }
+  tick();
 }, 100);
 
 // Auto-rejoin after a page reload.

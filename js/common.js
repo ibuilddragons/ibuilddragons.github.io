@@ -191,6 +191,11 @@ export class MediaStage {
     if (this.audio.src && this.audio.dataset.src) { this.audio.currentTime = 0; this.audio.play().catch(() => {}); }
     this.videos.forEach((v) => { v.currentTime = 0; v.play().catch(() => {}); });
   }
+  /** Continue paused audio/video from where it stopped. */
+  resume() {
+    if (this.audio.src && this.audio.dataset.src) this.audio.play().catch(() => {});
+    this.videos.forEach((v) => v.play().catch(() => {}));
+  }
   stop() {
     try { this.audio.pause(); } catch {}
     this.videos.forEach((v) => v.pause());
@@ -283,24 +288,68 @@ export function makeRound(name, cols, rows, base) {
   };
 }
 
+// ---------- Clue reading clock (shared by host, players and display) ----------
+/**
+ * Mirrors the host's reading clock from the public clue state: how much clue text is
+ * on screen and how much time is left. Call set() whenever a new state arrives.
+ */
+export class ClueClock {
+  constructor() { this.set(null); }
+  set(clue) { this.c = clue || null; this.at = Date.now(); }
+  elapsed() {
+    const p = this.c?.progress;
+    if (!p) return 0;
+    return Math.min(p.limitMs, p.elapsedMs + (p.running ? Date.now() - this.at : 0));
+  }
+  /** Number of clue characters to show. */
+  shown() {
+    const c = this.c, p = c?.progress, len = (c?.text || '').length;
+    if (!p) return 0;
+    if (p.full) return len;
+    return Math.min(len, Math.floor((this.elapsed() * p.cps) / 1000));
+  }
+  /** Timer bars to show: the clue's time limit (frozen while paused) and the answer timer. */
+  timers() {
+    const c = this.c, out = [];
+    const p = c?.progress;
+    if (p && !p.full && ['reading', 'buzzed', 'paused'].includes(c.stage)) {
+      out.push({ kind: 'clue', left: Math.max(0, p.limitMs - this.elapsed()), totalMs: p.limitMs, paused: !p.running });
+    }
+    const a = c?.answerTimer;
+    if (a) out.push({ kind: 'answer', left: Math.max(0, a.remainingMs - (Date.now() - this.at)), totalMs: a.totalMs });
+    return out;
+  }
+}
+
+/** Show the first n characters of text in el; with showRest, the rest is shown dimmed (host view). */
+export function updateStream(el, text, n, showRest = false) {
+  if (!el) return;
+  const k = n + (showRest ? 'r' : '') + ':' + text.length;
+  if (el.dataset.n === k) return;
+  el.dataset.n = k;
+  el.replaceChildren(text.slice(0, n), showRest && n < text.length ? h('span', { class: 'unread' }, text.slice(n)) : '');
+}
+
 // ---------- Timer bar (shrinks and goes from green to red) ----------
-const TIMER_LABELS = { buzz: 'Buzzers open', answer: 'Time to answer' };
+const TIMER_LABELS = { clue: 'Time left', answer: 'Time to answer' };
 
 /** A timer bar element; update it with updateTimerBars(). */
 export function timerBar(kind) {
   return h('div', { class: 'timer-bar', 'data-kind': kind }, h('div', { class: 'fill' }), h('span', { class: 'lbl' }, TIMER_LABELS[kind] || ''));
 }
 
-/** Update every .timer-bar on the page. timer = { kind, endsAt, totalMs } or null. */
-export function updateTimerBars(timer) {
+/** Update every .timer-bar on the page from a list of { kind, left, totalMs, paused }. */
+export function updateTimerBars(timers) {
   for (const el of document.querySelectorAll('.timer-bar')) {
-    if (!timer || el.dataset.kind !== timer.kind) continue;
-    const left = Math.max(0, timer.endsAt - Date.now());
-    const f = timer.totalMs > 0 ? Math.min(1, left / timer.totalMs) : 0;
+    const t = timers.find((x) => x.kind === el.dataset.kind);
+    if (!t) continue;
+    const f = t.totalMs > 0 ? Math.min(1, t.left / t.totalMs) : 0;
     el.firstChild.style.width = (f * 100).toFixed(1) + '%';
     el.firstChild.style.background = `hsl(${Math.round(120 * f)} 75% 45%)`;
-    el.lastChild.textContent = left > 0 ? `${TIMER_LABELS[timer.kind]} · ${(left / 1000).toFixed(1)}s` : "Time's up";
-    el.classList.toggle('done', left <= 0);
+    const secs = (t.left / 1000).toFixed(1) + 's';
+    el.lastChild.textContent = t.left <= 0 ? "Time's up" : t.paused ? `Paused · ${secs} left` : `${TIMER_LABELS[t.kind]} · ${secs}`;
+    el.classList.toggle('done', t.left <= 0);
+    el.classList.toggle('paused', !!t.paused);
   }
 }
 

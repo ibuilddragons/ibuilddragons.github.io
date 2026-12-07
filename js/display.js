@@ -1,10 +1,10 @@
-import { $, h, normCode, formatScore, sfx, MediaStage, MediaCache, joinUrl, renderQR, unlockAudio, timerBar, updateTimerBars, clueHeading, cellText } from './common.js';
+import { $, h, normCode, formatScore, sfx, MediaStage, MediaCache, joinUrl, renderQR, unlockAudio, timerBar, updateTimerBars, updateStream, ClueClock, clueHeading, cellText } from './common.js';
 import { GameClient } from './client.js';
 
 const params = new URLSearchParams(location.search);
 let client = null;
 let state = null;
-let timer = null;
+const clock = new ClueClock(); // how much clue text to show and how much time is left
 const cache = new MediaCache();
 const stage = new MediaStage(h('div', { class: 'media' }));
 
@@ -35,11 +35,10 @@ function onStatus(st, detail) {
 function onMessage(msg) {
   if (msg.t === 'state') {
     state = msg.s;
-    const tm = state.clue?.timer;
-    timer = tm ? { kind: tm.kind, endsAt: Date.now() + tm.remainingMs, totalMs: tm.totalMs } : null;
+    clock.set(state.clue);
     render();
   } else if (msg.t === 'media') { cache.put(msg.ref, msg.data); render(); }
-  else if (msg.t === 'mediaCmd') { if (msg.cmd === 'play') stage.play(); else stage.stop(); }
+  else if (msg.t === 'mediaCmd') { if (msg.cmd === 'play') stage.play(); else if (msg.cmd === 'resume') stage.resume(); else stage.stop(); }
   else if (msg.t === 'sfx') sfx(msg.kind);
 }
 
@@ -89,20 +88,25 @@ function render() {
     if (c.stage === 'wager') {
       stage.clear();
       view.append(h('div', { class: 'dd-banner' }, 'DAILY DOUBLE'), h('div', { style: { fontSize: '1.5rem' } }, `${teamById(c.ddTeam)?.name || ''} is making a wager`));
+    } else if (c.stage === 'ready') {
+      stage.clear();
+      view.append(h('div', { class: 'muted', style: { fontSize: '1.5rem' } }, 'Get ready…'));
     } else {
-      view.append(h('div', { class: 'clue-text' }, c.text || ''), stage.el);
+      view.append(h('div', { class: 'clue-text', id: 'dClueText' }), stage.el);
       stage.show(c.key, cache.resolve(c.media));
-      if (c.stage === 'open') view.append(timer ? timerBar(timer.kind) : h('div', { class: 'countdown' }, 'Buzzers open'));
+      if (['buzzed', 'paused'].includes(c.stage)) stage.stop();
       if (c.stage === 'buzzed' && c.winner) {
         const t = teamById(c.winner.teamId);
         view.append(h('div', { class: 'buzz-banner', style: { background: t?.color } }, `${c.winner.name} · ${t?.name}`));
-        if (timer) view.append(timerBar(timer.kind));
       }
+      if (c.stage === 'paused') view.append(h('div', { class: 'muted', style: { fontSize: '1.3rem' } }, 'Paused'));
+      for (const tm of clock.timers()) view.append(timerBar(tm.kind));
       if (c.dd && c.stage === 'ddclue') view.append(h('div', { class: 'buzz-banner', style: { background: teamById(c.ddTeam)?.color } }, `${teamById(c.ddTeam)?.name} · wager ${formatScore(c.wager)}`));
       if (c.stage === 'timeout') view.append(h('div', { class: 'muted', style: { fontSize: '1.4rem' } }, "Time's up"));
       if (c.stage === 'answer') view.append(h('div', { class: 'answer-text' }, c.answer || ''));
     }
     main.replaceChildren(view);
+    tick();
   } else {
     stage.clear();
     const rows = Math.max(...s.categories.map((c) => c.clues.length));
@@ -121,8 +125,12 @@ function render() {
   h('div', { class: 'members' }, t.members.map((m) => m.name).join(', ')))));
 }
 
-setInterval(() => {
-  updateTimerBars(timer);
-}, 100);
+/** Advance the streaming clue text and the timer bars. */
+function tick() {
+  const c = state?.clue;
+  if (c?.text != null) updateStream($('#dClueText'), c.text, clock.shown());
+  updateTimerBars(clock.timers());
+}
+setInterval(tick, 100);
 
 if (codeIn.value) codeIn.focus();

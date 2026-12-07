@@ -3,7 +3,7 @@
 A free, Jeopardy-style quiz game for playing online with friends. It's a static site (no server, no accounts) that runs on GitHub Pages.
 
 - **Players** join from their phones with a 4-letter room code and a name.
-- **The host** picks a board, sets up teams, reveals clues, opens buzzers and judges answers.
+- **The host** picks a board, sets up teams, reads clues out as they appear on screen and judges answers.
 - **The display screen** shows the board, clues, media and scores (never the answers until revealed). It's meant to be screen-shared on your call.
 - **The board editor** lets you build boards with clue text, answers, Daily Doubles, and images, audio or video on any clue.
 
@@ -36,11 +36,12 @@ The pages are:
 3. Click **Open display screen** and screen-share that window on Discord, Zoom or Meet. Use "share tab/window audio" if you want everyone to hear clue audio through the call.
 4. Players open the site, enter the room code and their name, and pick a team (or you assign them by dragging names between teams).
 5. Click **Start game**, then pick clues:
-   - **Space** opens the buzzers (or turn on auto-open, which opens them a few seconds after the clue appears). Buzzing *before* they open locks that player out until shortly *after* they open (configurable), so mashing never pays off.
-   - A timer bar shows how long is left to buzz, and after someone buzzes, how long they have to answer. The answer timer is only a guide: you still mark the answer right or wrong.
-   - The first buzz locks everyone else out. **C** marks it correct, **X** wrong. A wrong answer locks out that team and re-opens buzzers for the others.
-   - **A** reveals the answer, and **Enter** goes back to the board.
-   - Daily Doubles ask you for the team's wager first. No buzzers are used.
+   - Press **Space** as you start reading. The clue appears for players a few characters at a time, at a steady speed (14 characters per second by default), so read along with it. Your screen shows the whole clue, with the part players can't see yet dimmed.
+   - Buzzers are open from the first character. The clue's time limit is its reading time plus a few extra seconds (5 by default); once it runs out, nobody can buzz.
+   - A buzz pauses the text, the time limit and any audio or video, and starts the answer timer. The first buzz locks everyone else out. **C** marks it correct, **X** wrong. The answer timer is only a guide: you still decide.
+   - A wrong answer costs points and locks out that team. Press **Space** when you're ready to resume reading where you stopped.
+   - **A** reveals the answer (the rest of the clue appears), and **Enter** goes back to the board.
+   - Daily Doubles ask you for the team's wager first. The clue streams the same way with no buzzers, and the answer timer starts once it's complete.
    - Click a team's name or score to edit it. ★ marks which team picks next.
 
 Teams can have any number of players. Anyone on a team can buzz for it.
