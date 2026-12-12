@@ -1,4 +1,4 @@
-import { $, h, toast, newBoard, makeRound, normalizeBoard, downloadJSON, slug, readFileAsDataURL, guessKind, isDataUrl, uid, siteBase } from './common.js';
+import { $, h, toast, newBoard, makeRound, normalizeBoard, downloadJSON, slug, readFileAsDataURL, guessKind, isDataUrl, uid, siteBase, isLocked, unlockBoard, markUnlocked } from './common.js';
 import { listBoards, getBoard, putBoard, deleteBoard, listBundledBoards, fetchBundledBoard } from './store.js';
 
 let board = null;      // board being edited
@@ -18,7 +18,7 @@ async function refreshList() {
     list.append(h('button', {
       class: 'board-item' + (board && b.id === board.id ? ' active' : ''),
       onclick: () => openBoard(b.id),
-    }, b.title, h('span', { class: 'sub' }, `${b.rounds.length} round(s) · ${new Date(b.updatedAt).toLocaleDateString()}`)));
+    }, (isLocked(b) ? '🔒 ' : '') + b.title, h('span', { class: 'sub' }, `${b.rounds.length} round(s) · ${new Date(b.updatedAt).toLocaleDateString()}`)));
   }
 }
 
@@ -33,7 +33,9 @@ async function refreshBundled() {
       onclick: async () => {
         try {
           const b = normalizeBoard(await fetchBundledBoard(it.file));
+          if (!await unlockBoard(b, 'bundled:' + it.file)) return;
           b.id = uid();
+          markUnlocked(b.id);
           b.title = b.title + ' (copy)';
           await putBoard(b);
           await openBoard(b.id);
@@ -46,11 +48,14 @@ async function refreshBundled() {
 
 async function openBoard(id) {
   await flushSave();
-  board = await getBoard(id);
+  const b = await getBoard(id);
+  if (!b || !await unlockBoard(b)) return false;
+  board = b;
   roundIdx = 0;
   history.replaceState(null, '', '?board=' + encodeURIComponent(id));
   render();
   refreshList();
+  return true;
 }
 
 // ---------- Saving ----------
@@ -106,6 +111,21 @@ function render() {
         h('span', { class: 'spacer' }),
         h('button', { class: 'bad', onclick: removeBoard }, 'Delete board'),
       ),
+      h('div', { class: 'row' },
+        h('label', { style: { flex: '1', minWidth: '220px' } }, '🔒 Password to open this board in the editor or host a game with it (leave empty for none)',
+          h('input', { type: 'password', value: board.password || '', autocomplete: 'new-password', placeholder: 'No password',
+            oninput: (e) => {
+              if (e.target.value) board.password = e.target.value; else delete board.password;
+              markUnlocked(board.id);
+              markDirty();
+            } })),
+        h('button', { class: 'sm', style: { alignSelf: 'end' }, onclick: (e) => {
+          const inp = e.target.closest('.row').querySelector('input');
+          inp.type = inp.type === 'password' ? 'text' : 'password';
+          e.target.textContent = inp.type === 'password' ? 'Show' : 'Hide';
+        } }, 'Show'),
+      ),
+      h('p', { class: 'muted small', style: { margin: 0 } }, 'The password is a light lock that keeps casual visitors out. It is saved in plain text inside the board file, so anyone who opens the JSON can read it.'),
       h('p', { class: 'muted small', style: { margin: 0 } }, `Board size: ${(sizeBytes / 1048576).toFixed(1)} MB` + (sizeBytes > 15e6 ? ' — large! Players may wait for media to arrive; consider moving big files to the repo media/ folder.' : '')),
     ),
     h('div', { class: 'card stack' },
@@ -201,6 +221,7 @@ async function duplicateBoard() {
   const copy = structuredClone(board);
   copy.id = uid();
   copy.title = board.title + ' (copy)';
+  markUnlocked(copy.id);
   await putBoard(copy);
   await openBoard(copy.id);
 }
@@ -317,5 +338,5 @@ $('#importFile').onchange = async (e) => {
   await refreshList();
   refreshBundled();
   const id = new URLSearchParams(location.search).get('board');
-  if (id && await getBoard(id)) openBoard(id);
+  if (id && !(await openBoard(id))) history.replaceState(null, '', location.pathname);
 })();

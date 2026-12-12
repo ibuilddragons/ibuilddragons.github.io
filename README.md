@@ -58,6 +58,7 @@ With **Hide clue values from players** on, players and the display screen see ea
     { "file": "movie-night.json", "title": "Movie Night" }
   ]
   ```
+- **Password lock:** in the editor you can give a board a password. Anyone who opens it in the editor or picks it to host a game is asked for it first (once per browser tab). It's a light deterrent, not real security: the password is stored in plain text in the board's JSON, so don't reuse a password that matters.
 - **Media:** uploaded files are stored inside the board and sent to players when the clue opens. That's fine for images and short clips. For large audio or video, put the file in `media/` in the repo and add it in the editor by path (for example `media/theme-song.mp3`). Players then load it straight from GitHub Pages, which is faster. GitHub limits files to 100 MB.
 - Phones only play sound after a tap, so players' first tap on **Join** enables it. The 🔊 button mutes a phone. The host can turn player-device sound off entirely in the settings, which is useful when everyone hears the shared screen anyway.
 
