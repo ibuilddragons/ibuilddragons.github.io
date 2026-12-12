@@ -267,7 +267,58 @@ export function normalizeBoard(b) {
         })),
       })),
     })),
+    ...(b.password ? { password: String(b.password) } : {}),
   };
+}
+
+// ---------- Board password lock ----------
+// A light deterrent only: the password is stored in plain text in the board's JSON.
+// Once a board is unlocked it stays unlocked for the rest of the browser tab's session.
+const UNLOCK_KEY = 'buzzboard-unlocked';
+function unlockedKeys() {
+  try { return new Set(JSON.parse(sessionStorage.getItem(UNLOCK_KEY)) || []); } catch { return new Set(); }
+}
+export function markUnlocked(key) {
+  const set = unlockedKeys();
+  set.add(key);
+  try { sessionStorage.setItem(UNLOCK_KEY, JSON.stringify([...set])); } catch {}
+}
+export const isLocked = (b) => !!(b && b.password);
+
+/** Ask for the board's password if it has one. Resolves true when the board may be opened. */
+export async function unlockBoard(board, key = board?.id) {
+  if (!isLocked(board)) return true;
+  if (key && unlockedKeys().has(key)) return true;
+  const ok = await askPassword(board.title, board.password);
+  if (ok && key) markUnlocked(key);
+  return ok;
+}
+
+function askPassword(title, password) {
+  return new Promise((resolve) => {
+    const input = h('input', { type: 'password', autocomplete: 'off', 'aria-label': 'Password' });
+    const err = h('p', { class: 'small', style: { color: 'var(--bad)', margin: 0 }, hidden: true }, 'Wrong password.');
+    let result = false;
+    const dlg = h('dialog', { style: { width: 'min(420px, calc(100vw - 32px))' } },
+      h('form', { method: 'dialog', class: 'stack', onsubmit: (e) => {
+        if (input.value === password) { result = true; return; }
+        e.preventDefault();
+        err.hidden = false;
+        input.select();
+      } },
+        h('h2', { style: { margin: 0 } }, '🔒 Locked board'),
+        h('p', { style: { margin: 0 } }, `"${title}" is password protected.`),
+        h('label', {}, 'Password', input),
+        err,
+        h('div', { class: 'row' }, h('span', { class: 'spacer' }),
+          h('button', { type: 'button', class: 'ghost', onclick: () => dlg.close() }, 'Cancel'),
+          h('button', { class: 'primary' }, 'Unlock')),
+      ));
+    dlg.addEventListener('close', () => { dlg.remove(); resolve(result); });
+    document.body.append(dlg);
+    dlg.showModal();
+    input.focus();
+  });
 }
 
 export function newBoard(title = 'New board') {

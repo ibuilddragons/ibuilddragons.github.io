@@ -1,7 +1,7 @@
 import {
   $, h, toast, copyText, uid, makeRoomCode, peerIdFor, joinUrl, siteBase, openPeer, keepPeerAlive,
   formatScore, sfx, MediaStage, isDataUrl, normalizeBoard, renderQR, TEAM_COLORS, MAX_TEAMS,
-  timerBar, updateTimerBars, updateStream, ClueClock,
+  timerBar, updateTimerBars, updateStream, ClueClock, isLocked, unlockBoard,
 } from './common.js';
 import { listBoards, getBoard, kvGet, kvSet, kvDel, listBundledBoards, fetchBundledBoard } from './store.js';
 
@@ -66,9 +66,10 @@ async function renderBoardPick(preselect) {
   const list = $('#boardPick');
   list.innerHTML = '';
   const options = [];
-  if (importedBoard) options.push({ key: 'file', title: importedBoard.title, sub: 'Imported file', pick: { source: 'file' } });
+  const lock = (b) => (isLocked(b) ? '🔒 ' : '');
+  if (importedBoard) options.push({ key: 'file', title: lock(importedBoard) + importedBoard.title, sub: 'Imported file', pick: { source: 'file' } });
   for (const b of await listBoards()) {
-    options.push({ key: b.id, title: b.title, sub: `My board · ${b.rounds.length} round(s)`, pick: { source: 'local', id: b.id } });
+    options.push({ key: b.id, title: lock(b) + b.title, sub: `My board · ${b.rounds.length} round(s)`, pick: { source: 'local', id: b.id } });
   }
   for (const b of await listBundledBoards()) {
     options.push({ key: 'bundled:' + b.file, title: b.title || b.file, sub: 'From the repo', pick: { source: 'bundled', file: b.file } });
@@ -88,9 +89,14 @@ async function renderBoardPick(preselect) {
 
 async function loadPickedBoard() {
   if (!picked) throw new Error('Pick a board first');
-  if (picked.source === 'file') return structuredClone(importedBoard);
-  if (picked.source === 'local') return getBoard(picked.id);
-  return normalizeBoard(await fetchBundledBoard(picked.file));
+  let board, key;
+  if (picked.source === 'file') { board = structuredClone(importedBoard); key = 'file:' + board.id; }
+  else if (picked.source === 'local') { board = await getBoard(picked.id); key = picked.id; }
+  else { board = normalizeBoard(await fetchBundledBoard(picked.file)); key = 'bundled:' + picked.file; }
+  if (!board) throw new Error('That board no longer exists');
+  if (!await unlockBoard(board, key)) throw new Error('This board is locked with a password');
+  delete board.password; // the game copy doesn't need it
+  return board;
 }
 
 async function createRoom() {
