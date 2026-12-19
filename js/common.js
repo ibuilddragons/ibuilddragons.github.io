@@ -411,4 +411,5 @@ export function clueHeading(c) {
 }
 
 /** Text for a board cell in public state: a letter when values are hidden, else the $ value. */
-export const cellText = (q) => (!q ? '' : q.label || '$' + q.value);
+/** Text for a board cell: the revealed answer once the clue is used, otherwise its letter or $ value. */
+export const cellText = (q) => (!q ? '' : q.used ? q.answer || '' : q.label || '$' + q.value);

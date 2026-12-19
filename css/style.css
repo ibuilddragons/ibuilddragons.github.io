@@ -98,7 +98,11 @@ label.check { display: flex; align-items: center; gap: .5em; color: var(--text);
 .board .cell { color: var(--gold); font-size: clamp(1rem, 3vw, 2.4rem); font-weight: 700; text-shadow: 2px 2px 0 #000; }
 .board button.cell { border: 0; cursor: pointer; width: 100%; }
 .board button.cell:hover:not(:disabled) { background: var(--cell-hi); filter: none; }
-.board .cell.used { color: transparent; text-shadow: none; cursor: default; }
+.board .cell.used {
+  color: var(--muted); text-shadow: none; cursor: default; opacity: 1;
+  font-family: inherit; text-transform: none; font-weight: 500;
+  font-size: clamp(.7rem, 1.4vw, 1.15rem); line-height: 1.15; overflow-wrap: anywhere;
+}
 .board .cell .dd-mark { font-size: .4em; display: block; color: var(--warn); text-shadow: none; }
 
 /* ---------- Clue view ---------- */
