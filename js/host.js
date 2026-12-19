@@ -307,6 +307,12 @@ function colOrder(r, ci) {
 }
 const clueLetter = (r, ci, ri) => letter(colOrder(r, ci).indexOf(ri));
 
+/** Whether a clue on the current round is used, plus its answer once it is (so boards can show it). */
+function usedInfo(ci, ri) {
+  const used = !!S.used[clueKey(S.roundIndex, ci, ri)];
+  return used ? { used, answer: round().categories[ci].clues[ri]?.answer || '' } : { used };
+}
+
 function publicState() {
   const rd = round();
   const c = S.clue;
@@ -322,8 +328,8 @@ function publicState() {
     categories: rd.categories.map((cat, ci) => ({
       name: cat.name,
       clues: S.settings.hideValues
-        ? colOrder(S.roundIndex, ci).map((ri, pos) => ({ label: letter(pos), used: !!S.used[clueKey(S.roundIndex, ci, ri)] }))
-        : cat.clues.map((cl, ri) => ({ value: cl.value, used: !!S.used[clueKey(S.roundIndex, ci, ri)] })),
+        ? colOrder(S.roundIndex, ci).map((ri, pos) => ({ label: letter(pos), ...usedInfo(ci, ri) }))
+        : cat.clues.map((cl, ri) => ({ value: cl.value, ...usedInfo(ci, ri) })),
     })),
     teams: S.teams.map((t) => ({
       id: t.id, name: t.name, color: t.color, score: t.score,
@@ -702,7 +708,7 @@ function renderMain() {
           if (!q) return h('div', { class: 'cell used' });
           const used = !!S.used[clueKey(S.roundIndex, ci, ri)];
           return h('button', { class: 'cell' + (used ? ' used' : ''), disabled: used, title: q.clue, onclick: () => pickClue(ci, ri) },
-            hide ? letter(pos) : '$' + q.value,
+            used ? q.answer || '' : hide ? letter(pos) : '$' + q.value,
             hide && !used ? h('span', { class: 'host-val' }, '$' + q.value) : null,
             q.dd && !used ? h('span', { class: 'dd-mark' }, 'DD') : null);
         })),
