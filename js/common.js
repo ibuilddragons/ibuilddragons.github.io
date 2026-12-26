@@ -70,14 +70,15 @@ export function copyText(text) {
   navigator.clipboard?.writeText(text).then(() => toast('Copied'), () => prompt('Copy this:', text));
 }
 
-/** Create a PeerJS peer and resolve once it is registered with the broker. */
-export function openPeer(id) {
+/** Create a PeerJS peer and resolve once it is registered with the broker (or give up after `timeoutMs`, if set). */
+export function openPeer(id, timeoutMs) {
   return new Promise((resolve, reject) => {
     if (typeof Peer === 'undefined') { reject(new Error('PeerJS failed to load (are you offline?)')); return; }
     const peer = id ? new Peer(id, { debug: 1 }) : new Peer({ debug: 1 });
     const onErr = (err) => { cleanup(); try { peer.destroy(); } catch {} reject(err); };
     const onOpen = () => { cleanup(); resolve(peer); };
-    const cleanup = () => { peer.off('open', onOpen); peer.off('error', onErr); };
+    const timer = timeoutMs && setTimeout(() => onErr(new Error('timed out')), timeoutMs);
+    const cleanup = () => { clearTimeout(timer); peer.off('open', onOpen); peer.off('error', onErr); };
     peer.on('open', onOpen);
     peer.on('error', onErr);
   });
