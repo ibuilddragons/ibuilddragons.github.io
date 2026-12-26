@@ -57,6 +57,19 @@ export function formatScore(n) {
   return (v < 0 ? '−$' : '$') + Math.abs(v).toLocaleString();
 }
 
+/** A gain or loss: "+$400" or "−$400". */
+export const formatDelta = (n) => (Number(n) > 0 ? '+' : '') + formatScore(n);
+
+/** Heading saying whose turn it is to pick: { text, team } from public state, or null when nobody is picking. */
+export function turnInfo(s) {
+  if (!s || !(s.phase === 'board' || (s.phase === 'clue' && s.clue?.stage === 'answer'))) return null;
+  if (s.categories.every((c) => c.clues.every((q) => q.used))) return { text: 'ROUND COMPLETE', team: null };
+  const team = s.teams.find((t) => t.id === s.control) || null;
+  if (!team) return { text: 'HOST DECIDES WHO PICKS FIRST', team };
+  const name = team.name.toUpperCase();
+  return { text: `${name}${name.endsWith('S') ? '’' : '’S'} TURN TO PICK`, team };
+}
+
 export function toast(msg, ms = 2600) {
   let wrap = $('#toasts');
   if (!wrap) { wrap = h('div', { id: 'toasts' }); document.body.append(wrap); }

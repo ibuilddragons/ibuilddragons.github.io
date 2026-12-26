@@ -44,6 +44,8 @@ The pages are:
    - Daily Doubles ask you for the team's wager first. The clue streams the same way with no buzzers, and the answer timer starts once it's complete.
    - Click a team's name or score to edit it. ★ marks which team picks next.
 
+Between clues, players see whose turn it is to pick, everyone on each team with the money each person brought in, and a buzz log of the whole game. Tapping a team's name shows that team's log and ranks its members. An answer appears in the log once its clue is over. Daily Doubles are credited to the team, since nobody buzzes for them, and scores you edit by hand don't change the log. While a clue is being played, phones show only the clue, the scores and the buzzer.
+
 Teams can have any number of players. Anyone on a team can buzz for it.
 
 With **Hide clue values from players** on, players and the display screen see each column shuffled and labelled A, B, C… instead of dollar values. The host sees the same letters with the real values underneath, so players can call out "Science, C".

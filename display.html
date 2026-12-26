@@ -9,16 +9,21 @@
 <link rel="stylesheet" href="css/style.css">
 <style>
   html, body { height: 100%; overflow: hidden; }
-  #screen { height: 100vh; height: 100dvh; display: grid; grid-template-rows: auto 1fr auto; gap: 10px; padding: 10px; }
+  #screen { height: 100vh; height: 100dvh; display: grid; grid-template-rows: auto auto 1fr auto; gap: 10px; padding: 10px; }
+  .turn { grid-row: 2; border-radius: var(--radius); }
+  .dmain { grid-row: 3; }
+  #dScores { grid-row: 4; }
   .dhead { display: flex; align-items: center; gap: 1rem; }
   .dhead h1 { font-size: clamp(1rem, 2.2vw, 1.8rem); margin: 0; }
   .dhead .round { color: var(--muted); font-family: var(--board-font); }
   .dhead .join { margin-left: auto; text-align: right; font-size: .9rem; color: var(--muted); }
   .dhead .join b { color: var(--text); }
-  .dmain { position: relative; min-height: 0; display: grid; }
-  .dmain .board { height: 100%; grid-auto-rows: 1fr; grid-template-rows: auto; }
+  .dmain { position: relative; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); }
+  .dmain .board { height: 100%; min-height: 0; grid-auto-rows: minmax(0, 1fr); grid-template-rows: auto; }
+  .dmain .board .cell { min-height: 0; overflow: hidden; padding: .15em .4em; }
+  .dmain .board .cat { min-height: 2.6em; }
   .dmain .board .cat { font-size: clamp(.8rem, 1.8vw, 1.6rem); }
-  .dmain .board .cell { font-size: clamp(1.2rem, 4.2vw, 3.6rem); }
+  .dmain .board .cell:not(.used) { font-size: clamp(1.2rem, min(4.2vw, 6vh), 3.6rem); }
   .dmain .clue-view { height: 100%; min-height: 0; overflow: hidden; }
   .dmain .clue-text { font-size: clamp(1.4rem, 4vw, 3.6rem); }
   .dmain .media img, .dmain .media video { max-height: 42vh; }
@@ -50,6 +55,7 @@
     <span class="status-dot" id="dDot"></span>
     <div class="join" id="dJoin"></div>
   </div>
+  <div class="turn" id="dTurn" hidden></div>
   <div class="dmain" id="dMain"></div>
   <div class="scores" id="dScores"></div>
 </div>

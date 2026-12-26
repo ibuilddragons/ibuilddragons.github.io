@@ -27,7 +27,7 @@
   .pboard { display: flex; flex-direction: column; gap: 6px; }
   .pround { font-family: var(--board-font); color: var(--muted); text-align: center; }
   .pboard .board { border-radius: var(--radius); }
-  .pboard .board .cell { font-size: clamp(.9rem, 4.5vw, 1.8rem); }
+  .pboard .board .cell:not(.used) { font-size: clamp(.9rem, 4.5vw, 1.8rem); }
   .waiting { text-align: center; color: var(--muted); padding: 2rem 0; font-size: 1.1rem; }
   .team-pick { display: grid; gap: 8px; }
   .team-pick button { justify-content: space-between; border-left: 8px solid var(--team); font-size: 1.1rem; padding: .8em 1em; }
@@ -50,6 +50,38 @@
   #buzz:disabled { opacity: 1; cursor: default; }
   @keyframes glow { from { box-shadow: 0 0 0 0 #ffcc3300; } to { box-shadow: 0 0 30px 8px #ffcc33aa; } }
   .conn-banner { background: var(--warn); color: #1a1000; text-align: center; padding: .3em; font-weight: 600; font-size: .9em; }
+  .phead { position: sticky; top: 0; z-index: 5; background: var(--bg); }
+  .between { display: grid; gap: 12px; align-items: start; }
+  .col { display: grid; gap: 12px; min-width: 0; }
+  .col:empty { display: none; }
+  @media (min-width: 900px) {
+    .between.wide { grid-template-columns: minmax(0, 1fr) minmax(320px, 400px); }
+    .pmain { width: 100%; max-width: 1500px; margin: 0 auto; }
+  }
+  .team-cards { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); align-items: start; }
+  .team-card { background: var(--panel); border-radius: 8px; border-top: 5px solid var(--team); padding: .5em .7em; min-width: 0; }
+  .team-card.open { box-shadow: 0 0 0 2px var(--team); }
+  .tname { font-weight: 700; overflow-wrap: anywhere; }
+  button.tname { width: 100%; padding: .2em 0; background: none; border: 0; justify-content: space-between; text-align: left; }
+  .tname .more { font-size: .75em; font-weight: 600; color: var(--gold); white-space: nowrap; }
+  .team-card .pts { font-family: var(--board-font); font-size: 1.5rem; line-height: 1.2; color: var(--gold); }
+  .team-card .pts.neg { color: var(--bad); }
+  .team-card ul, .rank { list-style: none; margin: .3em 0 0; padding: 0; }
+  .team-card li, .rank li, .entry .line { display: flex; gap: .5em; align-items: baseline; }
+  .team-card li { font-size: .88em; padding: .1em 0; }
+  .team-card li.off { opacity: .55; }
+  .team-card li.me { font-weight: 700; }
+  .mname { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .money { font-weight: 700; white-space: nowrap; color: var(--muted); }
+  .money.up { color: var(--good); }
+  .money.down { color: #ff8a87; }
+  .log-card { border-top: 5px solid var(--team); scroll-margin: 130px 0 12px; }
+  .log-head { display: flex; justify-content: space-between; align-items: center; gap: .5em; margin-bottom: .5em; }
+  .log-head h3 { margin: 0; overflow-wrap: anywhere; }
+  .rank { margin: 0 0 .6em; padding: .4em .6em; background: #0a1340; border-radius: 8px; }
+  .log-list { max-height: 55vh; overflow-y: auto; }
+  .entry { border-left: 4px solid var(--team); padding: .3em .6em; margin-bottom: 6px; background: #0a134088; border-radius: 0 6px 6px 0; overflow-wrap: anywhere; }
+  .entry .ans { color: var(--gold); }
   .mini-scores { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
   .mini-scores .score { flex: 1 0 auto; min-width: 90px; padding: .3em .5em; }
   .mini-scores .score .pts { font-size: 1.15rem; }
@@ -76,6 +108,7 @@
 
 <section id="play" hidden>
   <div class="conn-banner" id="connBanner" hidden>Reconnecting…</div>
+  <div class="phead">
   <div class="pbar">
     <span class="team-dot"></span>
     <div style="min-width:0">
@@ -85,8 +118,10 @@
     <span class="pts" id="pScore"></span>
     <button class="ghost icon" id="muteBtn" title="Mute sounds">🔊</button>
   </div>
+  <div class="turn" id="turn" role="status" hidden></div>
+  </div>
   <div class="pmain" id="pmain"></div>
-  <div class="buzz-wrap">
+  <div class="buzz-wrap" id="buzzWrap">
     <button id="buzz" class="s-armed" disabled>WAIT</button>
   </div>
 </section>
