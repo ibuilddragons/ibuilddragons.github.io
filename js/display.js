@@ -1,4 +1,4 @@
-import { $, h, normCode, formatScore, sfx, MediaStage, MediaCache, joinUrl, renderQR, unlockAudio, timerBar, updateTimerBars, updateStream, ClueClock, clueHeading, cellText } from './common.js';
+import { $, h, normCode, formatScore, sfx, MediaStage, MediaCache, joinUrl, renderQR, unlockAudio, timerBar, updateTimerBars, updateStream, ClueClock, clueHeading, cellText, turnInfo } from './common.js';
 import { GameClient } from './client.js';
 
 const params = new URLSearchParams(location.search);
@@ -53,6 +53,10 @@ function render() {
     lastJoinCode = s.code;
     $('#dJoin').replaceChildren(h('div', {}, 'Join at ', h('b', {}, joinUrl(s.code).replace(/^https?:\/\//, '').replace(/\?.*$/, ''))), h('div', {}, 'Room ', h('b', { class: 'code-badge', style: { fontSize: '1.1rem' } }, s.code)));
   }
+  const turn = turnInfo(s);
+  $('#dTurn').hidden = !turn;
+  $('#dTurn').textContent = turn?.text || '';
+  $('#dTurn').style.setProperty('--turn', turn?.team?.color || 'var(--gold)');
   const main = $('#dMain');
 
   if (s.phase === 'lobby') {

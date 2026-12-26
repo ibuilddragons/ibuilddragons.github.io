@@ -126,6 +126,7 @@ async function createRoom() {
       phase: 'lobby',
       clue: null,
       log: [],
+      results: [],
     };
     await startNetwork(false);
     enterGame();
@@ -139,6 +140,7 @@ async function createRoom() {
 async function resume(session) {
   S = session;
   S.log = S.log || [];
+  S.results = S.results || [];
   if (S.clue) {
     const c = S.clue;
     c.cps = c.cps || readCps();
@@ -234,6 +236,7 @@ function onHello(conn, msg) {
     const ghost = Object.values(S.players).find((q) => !conns.has(q.clientId) && q.name.toLowerCase() === name.toLowerCase());
     if (ghost) {
       delete S.players[ghost.clientId];
+      S.results.forEach((e) => { if (e.clientId === ghost.clientId) e.clientId = id; });
       ghost.clientId = id;
       p = S.players[id] = ghost;
     }
@@ -361,6 +364,37 @@ function publicState() {
   };
 }
 
+/** Every judged buzz of the game, newest first. Answers are included only once their clue is over. */
+function publicResults() {
+  return S.results.map((e) => {
+    const q = clueData(e);
+    const over = !!S.used[clueKey(e.r, e.c, e.row)];
+    return {
+      teamId: e.teamId,
+      teamName: team(e.teamId)?.name || e.teamName,
+      color: team(e.teamId)?.color || e.color,
+      clientId: e.clientId,
+      name: S.players[e.clientId]?.name || e.name,
+      dd: e.dd,
+      correct: e.correct,
+      amount: e.amount,
+      clue: [S.board.rounds[e.r].categories[e.c].name, S.settings.hideValues && !over ? clueLetter(e.r, e.c, e.row) : formatScore(q.value)].filter(Boolean).join(' · '),
+      answer: over ? q.answer : null,
+    };
+  }).reverse();
+}
+
+/** Results are sent apart from the state, and only when they changed, so buzzes stay quick late in the game. */
+function sendResults() {
+  const list = publicResults();
+  const sig = JSON.stringify(list);
+  for (const conn of conns.values()) {
+    if (conn.resultsSig === sig) continue;
+    conn.resultsSig = sig;
+    send(conn, { t: 'results', list });
+  }
+}
+
 // ---------- Change propagation ----------
 let pending = false;
 let saveTimer = null;
@@ -373,6 +407,7 @@ function changed() {
     const st = publicState();
     hostClock.set(st.clue);
     broadcast({ t: 'state', s: st });
+    sendResults();
     renderGame();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveSession, 400);
@@ -386,6 +421,16 @@ function saveSession() {
 function addLog(text) {
   S.log.unshift({ at: Date.now(), text });
   S.log.length = Math.min(S.log.length, 40);
+}
+
+/** Record the outcome of a buzz (or Daily Double) for the players' buzz log. correct is null if it was never judged. */
+function addResult(teamId, player, correct, amount) {
+  const { r, c, row, dd } = S.clue;
+  const t = team(teamId);
+  S.results.push({
+    r, c, row, dd: !!dd, teamId, teamName: t?.name || '', color: t?.color || '',
+    clientId: player?.clientId || null, name: player?.name || null, correct, amount,
+  });
 }
 
 // ======================================================================
@@ -528,6 +573,7 @@ function judge(correct) {
     if (t) t.score += correct ? c.wager : -c.wager;
     if (correct && t) S.control = t.id;
     c.result = { teamId: c.ddTeam, correct, amount: c.wager };
+    addResult(c.ddTeam, null, correct, correct ? c.wager : -c.wager);
     addLog(`${t?.name} ${correct ? 'correct' : 'wrong'} (${correct ? '+' : '−'}${formatScore(c.wager)})`);
     revealAnswer(true);
     broadcast({ t: 'sfx', kind: correct ? 'right' : 'wrong' });
@@ -537,6 +583,7 @@ function judge(correct) {
   if (c.stage !== 'buzzed' || !c.winner) return;
   const t = team(c.winner.teamId);
   if (t) t.score += correct ? q.value : -q.value;
+  addResult(c.winner.teamId, c.winner, correct, correct ? q.value : -q.value);
   addLog(`${c.winner.name} ${correct ? 'correct' : 'wrong'} (${correct ? '+' : '−'}${formatScore(q.value)})`);
   broadcast({ t: 'sfx', kind: correct ? 'right' : 'wrong' });
   sfx(correct ? 'right' : 'wrong');
@@ -562,6 +609,7 @@ function judge(correct) {
 function revealAnswer(fromJudge) {
   const c = S.clue;
   if (!c || c.stage === 'wager') return;
+  if (!fromJudge && c.stage === 'buzzed' && c.winner) addResult(c.winner.teamId, c.winner, null, 0);
   pauseClock();
   c.full = true;
   c.answerDeadline = null;

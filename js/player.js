@@ -1,4 +1,4 @@
-import { $, h, uid, normCode, formatScore, sfx, MediaStage, MediaCache, toast, timerBar, updateTimerBars, updateStream, ClueClock, clueHeading, cellText } from './common.js';
+import { $, h, uid, normCode, formatScore, sfx, MediaStage, MediaCache, toast, timerBar, updateTimerBars, updateStream, ClueClock, clueHeading, cellText, formatDelta, turnInfo } from './common.js';
 import { GameClient } from './client.js';
 
 const params = new URLSearchParams(location.search);
@@ -10,6 +10,9 @@ const store = {
 
 let client = null;
 let state = null;
+let results = [];           // judged buzzes of the whole game, newest first
+let logTeam = null;         // team whose log is open, or null for everyone's
+let wasFocused = false;     // whether the last render showed only the clue
 let myId = null;
 let myName = '';
 let pendingBuzz = null;     // clue key we just buzzed on (waiting for the host's answer)
@@ -71,7 +74,7 @@ function onStatus(st, detail) {
 
 function showJoin(msg) {
   client?.stop();
-  client = null; state = null;
+  client = null; state = null; results = []; logTeam = null;
   stage.clear();
   $('#play').hidden = true;
   $('#join').hidden = false;
@@ -96,6 +99,10 @@ function onMessage(msg) {
       render();
       break;
     }
+    case 'results':
+      results = msg.list;
+      render();
+      break;
     case 'media':
       cache.put(msg.ref, msg.data);
       render();
@@ -113,6 +120,9 @@ let prevWinner = null;
 const myTeam = () => state?.teams.find((t) => t.members.some((m) => m.clientId === myId));
 const teamById = (id) => state?.teams.find((t) => t.id === id);
 
+/** While a clue is being played, only the clue, the scores and the buzzer are on screen. */
+const clueFocus = () => state?.phase === 'clue' && !!state.clue && !['wager', 'answer'].includes(state.clue.stage);
+
 function render() {
   if (!state) return;
   const t = myTeam();
@@ -120,6 +130,7 @@ function render() {
   $('#pName').textContent = myName;
   $('#pTeam').textContent = t ? t.name : 'No team yet';
   $('#pScore').textContent = t ? formatScore(t.score) : '';
+  renderTurn();
   $('#muteBtn').textContent = muted ? '🔇' : '🔊';
   stage.setMuted(muted || !state.settings.playerAudio);
 
@@ -142,8 +153,9 @@ function render() {
   }
 
   if (state.phase === 'over') {
-    parts.push(h('div', { class: 'card stack', style: { textAlign: 'center' } }, h('h2', {}, '🏆 Final scores'),
-      state.final.map((id, i) => { const tm = teamById(id); return h('div', { class: 'score', style: { '--team': tm.color } }, h('div', { class: 'name' }, `${i + 1}. ${tm.name}`), h('div', { class: 'pts' }, formatScore(tm.score))); })));
+    const top = topPlayers();
+    parts.push(h('div', { class: 'card', style: { textAlign: 'center' } }, h('h2', { style: { margin: 0 } }, '🏆 Final scores'),
+      top.length ? h('div', { class: 'muted', style: { marginTop: '.4rem' } }, `Top earner: ${top.map((m) => m.name).join(' and ')} with ${formatScore(top[0].total)}`) : null));
   } else if (state.phase === 'clue' && state.clue) {
     const c = state.clue;
     const card = h('div', { class: 'pclue' },
@@ -174,15 +186,113 @@ function render() {
   }
   if (state.phase !== 'clue') stage.clear();
 
-  if (state.phase !== 'lobby') {
+  const focused = clueFocus();
+  if (!focused) {
+    // Between clues: everyone on each team, and the buzz log.
+    const listed = state.phase === 'lobby' && choose; // the team buttons already list everyone
+    const side = [listed ? null : renderTeamCards(), state.phase === 'lobby' ? null : renderResults()].filter(Boolean);
+    const wide = !['lobby', 'over'].includes(state.phase) && parts.length;
+    parts.splice(0, parts.length, h('div', { class: 'between' + (wide ? ' wide' : '') },
+      h('div', { class: 'col' }, parts.slice()), side.length ? h('div', { class: 'col' }, side) : null));
+  } else {
     parts.push(h('div', { class: 'mini-scores' }, state.teams.map((tm) => h('div', {
       class: 'score' + (tm.id === state.control ? ' control' : '') + (state.clue?.winner?.teamId === tm.id ? ' buzzed' : '') + (state.clue?.lockedTeams?.includes(tm.id) ? ' locked' : ''),
       style: { '--team': tm.color },
     }, h('div', { class: 'name' }, tm.name), h('div', { class: 'pts' + (tm.score < 0 ? ' neg' : '') }, formatScore(tm.score))))));
   }
+  // Rebuilding the page must not lose the reader's place in the log or their keyboard focus.
+  const logTop = $('#logList')?.scrollTop || 0;
+  const focusKey = main.contains(document.activeElement) ? document.activeElement.dataset.fk : null;
   main.replaceChildren(...parts);
+  if ($('#logList')) $('#logList').scrollTop = logTop;
+  if (focusKey) [...main.querySelectorAll('[data-fk]')].find((el) => el.dataset.fk === focusKey)?.focus({ preventScroll: true });
+  if (focused && !wasFocused) window.scrollTo(0, 0); // they may have been reading the log further down
+  wasFocused = focused;
+  $('#buzzWrap').hidden = !focused;
   tick();
   renderBuzzer();
+}
+
+function renderTurn() {
+  const el = $('#turn');
+  const info = turnInfo(state);
+  el.hidden = !info;
+  if (!info) return;
+  const mine = !!info.team && info.team === myTeam();
+  el.className = 'turn' + (mine ? ' mine' : '');
+  el.style.setProperty('--turn', info.team?.color || 'var(--gold)');
+  const sub = mine ? 'That’s your team! Tell the host which clue you want.' : '';
+  if (el.textContent !== info.text + sub) el.replaceChildren(info.text, sub && h('span', { class: 'sub' }, sub)); // announced once by screen readers
+}
+
+/** Everyone who is on a team or earned money for it: { clientId, name, online, total, right, wrong }. */
+function teamMembers(tm) {
+  const map = new Map(tm.members.map((m) => [m.clientId, { ...m, total: 0, right: 0, wrong: 0 }]));
+  for (const e of results) {
+    if (e.teamId !== tm.id || !e.clientId) continue;
+    if (!map.has(e.clientId)) map.set(e.clientId, { clientId: e.clientId, name: e.name, online: false, left: true, total: 0, right: 0, wrong: 0 });
+    const m = map.get(e.clientId);
+    m.total += e.amount;
+    if (e.correct) m.right++; else if (e.correct === false) m.wrong++;
+  }
+  return [...map.values()];
+}
+
+/** The member(s) with the highest total, if anyone is above zero. */
+function best(members) {
+  const max = Math.max(0, ...members.map((m) => m.total));
+  return max > 0 ? members.filter((m) => m.total === max) : [];
+}
+const topPlayers = () => best(state.teams.flatMap(teamMembers));
+
+const money = (n, text = formatScore(n)) => h('span', { class: 'money' + (n > 0 ? ' up' : n < 0 ? ' down' : '') }, text);
+
+function renderTeamCards() {
+  const playing = state.phase !== 'lobby';
+  const order = state.phase === 'over' ? state.final.map(teamById).filter(Boolean) : state.teams;
+  return h('div', { class: 'team-cards' }, order.map((tm, i) => {
+    const members = teamMembers(tm).filter((m) => !m.left);
+    const top = best(teamMembers(tm));
+    const name = (state.phase === 'over' ? `${i + 1}. ` : '') + tm.name;
+    return h('div', { class: 'team-card' + (logTeam === tm.id ? ' open' : ''), style: { '--team': tm.color } },
+      playing
+        ? h('button', { class: 'tname', 'data-fk': 'team:' + tm.id, title: `Show ${tm.name}'s buzz log`, 'aria-pressed': String(logTeam === tm.id), onclick: () => openLog(logTeam === tm.id ? null : tm.id) }, h('span', {}, name), h('span', { class: 'more' }, 'log ›'))
+        : h('div', { class: 'tname' }, name),
+      playing ? h('div', { class: 'pts' + (tm.score < 0 ? ' neg' : '') }, formatScore(tm.score)) : null,
+      h('ul', {}, members.length
+        ? members.map((m) => h('li', { class: (m.online ? '' : 'off') + (m.clientId === myId ? ' me' : ''), title: m.online ? '' : 'Disconnected' },
+          h('span', { class: 'mname' }, (top.some((x) => x.clientId === m.clientId) ? '⭐ ' : '') + m.name + (m.clientId === myId ? ' (you)' : '')),
+          playing ? money(m.total) : null))
+        : h('li', { class: 'off' }, 'No players yet')));
+  }));
+}
+
+function openLog(teamId) {
+  logTeam = teamId;
+  if ($('#logList')) $('#logList').scrollTop = 0;
+  render();
+  if (teamId) $('#logCard')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+/** The buzz log: everyone's, or one team's with what each member brought in. */
+function renderResults() {
+  const tm = teamById(logTeam);
+  const list = tm ? results.filter((e) => e.teamId === tm.id) : results;
+  const members = tm ? teamMembers(tm).sort((a, b) => b.total - a.total) : [];
+  const top = best(members);
+  return h('div', { class: 'card log-card', id: 'logCard', style: { '--team': tm?.color || 'var(--line)' } },
+    h('div', { class: 'log-head' }, h('h3', {}, tm ? `${tm.name} log` : 'Buzz log'),
+      tm ? h('button', { class: 'sm', 'data-fk': 'all', onclick: () => openLog(null) }, 'Show all teams') : null),
+    members.length ? h('ol', { class: 'rank' }, members.map((m) => h('li', {},
+      h('span', { class: 'mname' }, (top.includes(m) ? '⭐ ' : '') + m.name + (m.left ? ' (left the team)' : '')),
+      h('span', { class: 'muted small' }, `${m.right} right, ${m.wrong} wrong`),
+      money(m.total)))) : null,
+    h('div', { class: 'log-list', id: 'logList' }, list.length ? list.map((e) => h('div', { class: 'entry', style: { '--team': e.color } },
+      h('div', { class: 'line' },
+        h('span', { class: 'mname' }, h('b', {}, e.name || e.teamName), e.dd ? ' · Daily Double' : tm ? '' : ` · ${e.teamName}`),
+        money(e.amount, e.correct == null ? 'Not judged' : formatDelta(e.amount))),
+      h('div', { class: 'small' }, h('span', { class: 'muted' }, e.clue), e.answer ? h('span', { class: 'ans' }, ' → ' + e.answer) : null)))
+      : h('div', { class: 'muted small' }, tm ? 'Nobody on this team has answered yet.' : 'Buzzes and what they earned or cost will appear here.')));
 }
 
 function renderBoard() {
@@ -242,6 +352,8 @@ function pressBuzz() {
 $('#buzz').addEventListener('pointerdown', (e) => { e.preventDefault(); pressBuzz(); });
 document.addEventListener('keydown', (e) => {
   if ($('#play').hidden || e.repeat || e.target.closest?.('input, textarea, select')) return;
+  // With the buzzer closed, let the keys work the other buttons on the page.
+  if ($('#buzz').disabled && e.target.closest?.('button, a')) return;
   if (e.code === 'Space' || e.key === 'Enter') { e.preventDefault(); pressBuzz(); }
 });
 $('#muteBtn').onclick = () => {
