@@ -21,16 +21,24 @@ export class GameClient {
   }
 
   async start() {
+    if (this.stopped) return;
     this.onStatus('connecting');
+    let peer;
     try {
-      this.peer = await openPeer();
+      peer = await openPeer(undefined, 10000);
     } catch (e) {
+      if (this.stopped) return;
       this.onStatus('error', 'Could not reach the connection server: ' + (e.message || e.type));
       this.retryTimer = setTimeout(() => this.start(), 4000);
       return;
     }
-    keepPeerAlive(this.peer);
-    this.peer.on('error', (e) => {
+    if (this.stopped) { peer.destroy(); return; }
+    this.peer = peer;
+    keepPeerAlive(peer);
+    peer.on('error', (e) => {
+      // The game link doesn't go through the connection server, so while it's open these
+      // errors don't affect it. keepPeerAlive re-registers with the server on its own.
+      if (this.peer !== peer || this.conn?.open) return;
       if (e.type === 'peer-unavailable') {
         if (!this.everConnected) { this.onStatus('not-found'); this.stop(); }
         else this.scheduleReconnect(3000);
@@ -44,17 +52,30 @@ export class GameClient {
   connect() {
     if (this.stopped) return;
     clearTimeout(this.retryTimer);
-    if (this.conn) { try { this.conn.close(); } catch {} }
+    // Forget the old connection before closing it, so its 'close' event isn't taken for a new drop.
+    const old = this.conn;
+    this.conn = null;
+    try { old?.close(); } catch {}
     const conn = this.peer.connect(peerIdFor(this.code), { reliable: true });
+    if (!conn) { this.scheduleReconnect(1500); return; }
     this.conn = conn;
-    const openTimeout = setTimeout(() => { if (!conn.open && this.conn === conn) this.scheduleReconnect(500); }, 10000);
+    const openTimeout = setTimeout(() => {
+      if (conn.open || this.conn !== conn) return;
+      // The link to the connection server may be dead without the browser noticing: start afresh.
+      this.conn = null;
+      this.peer.destroy();
+      this.scheduleReconnect(500);
+    }, 10000);
     conn.on('open', () => {
       clearTimeout(openTimeout);
+      if (this.conn !== conn) { conn.close(); return; }
+      clearTimeout(this.retryTimer);
       this.everConnected = true;
       this.onStatus('connected');
       this.send({ t: 'hello', role: this.role, clientId: this.clientId, name: this.name });
     });
     conn.on('data', (msg) => {
+      if (this.conn !== conn) return;
       if (msg?.t === 'kicked') { this.stop(); this.onStatus('kicked'); return; }
       try { this.onMessage(msg); } catch (e) { console.error(e); }
     });
